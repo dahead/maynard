@@ -1,3 +1,4 @@
+use crate::shaders::{ShaderModules, Variant};
 use crate::{CompositorGpuHint, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -20,14 +21,14 @@ const INSTANCE_TEXTURE_TEXEL_SIZE: u64 = 16;
 
 /// Shader variant for backends with storage buffer support: the shared shader
 /// logic plus the storage-buffer instance transport.
-const STORAGE_BUFFER_SHADERS: &str = concat!(
+pub(crate) const STORAGE_BUFFER_SHADERS: &str = concat!(
     include_str!("shaders.wgsl"),
     include_str!("shaders_storage.wgsl"),
 );
 
 /// Shader variant for WebGL2, which has no storage buffers: the shared shader
 /// logic plus the texture-based instance transport.
-const WEBGL_SHADERS: &str = concat!(
+pub(crate) const WEBGL_SHADERS: &str = concat!(
     include_str!("shaders.wgsl"),
     include_str!("shaders_webgl.wgsl"),
 );
@@ -35,7 +36,7 @@ const WEBGL_SHADERS: &str = concat!(
 /// Subpixel text rendering requires dual-source blending, which WebGL2 lacks, so
 /// this variant only ever runs with the storage-buffer transport. The `enable`
 /// directive must precede all declarations.
-const SUBPIXEL_SHADERS: &str = concat!(
+pub(crate) const SUBPIXEL_SHADERS: &str = concat!(
     "enable dual_source_blending;\n",
     include_str!("shaders.wgsl"),
     include_str!("shaders_storage.wgsl"),
@@ -306,7 +307,10 @@ impl WgpuRenderer {
                         );
                         let instance = WgpuContext::instance(Box::new(window.clone()));
                         let surface = make_surface(&instance)?;
-                        (WgpuContext::new(instance, &surface, compositor_gpu)?, surface)
+                        (
+                            WgpuContext::new(instance, &surface, compositor_gpu)?,
+                            surface,
+                        )
                     }
                 };
                 (ctx_ref.insert(context), surface)
@@ -618,6 +622,9 @@ impl WgpuRenderer {
         })
     }
 
+    // maynard: every layout here keeps its bindings 0..n without gaps. wgpu's Vulkan backend
+    // numbers the bindings by rank, and the SPIR-V that build.rs precompiles uses the WGSL numbers
+    // as they are.
     fn create_bind_group_layouts(
         device: &wgpu::Device,
         uses_webgl_instance_data: bool,
@@ -821,24 +828,15 @@ impl WgpuRenderer {
         let dual_source_blending =
             dual_source_blending && device_has_feature && !uses_webgl_instance_data;
 
-        let shader_source = if uses_webgl_instance_data {
-            WEBGL_SHADERS
+        let variant = if uses_webgl_instance_data {
+            Variant::WebGl
         } else {
-            STORAGE_BUFFER_SHADERS
+            Variant::Storage
         };
-        let shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("gpui_shaders"),
-            source: wgpu::ShaderSource::Wgsl(shader_source.into()),
-        });
+        let shader_modules = ShaderModules::new(device, "gpui_shaders", variant);
 
-        let subpixel_shader_module = if dual_source_blending {
-            Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("gpui_subpixel_shaders"),
-                source: wgpu::ShaderSource::Wgsl(SUBPIXEL_SHADERS.into()),
-            }))
-        } else {
-            None
-        };
+        let subpixel_shader_module = dual_source_blending
+            .then(|| ShaderModules::new(device, "gpui_subpixel_shaders", Variant::Subpixel));
 
         let blend_mode = match alpha_mode {
             wgpu::CompositeAlphaMode::PreMultiplied => {
@@ -862,7 +860,7 @@ impl WgpuRenderer {
                                topology: wgpu::PrimitiveTopology,
                                color_targets: &[Option<wgpu::ColorTargetState>],
                                sample_count: u32,
-                               module: &wgpu::ShaderModule| {
+                               modules: &ShaderModules| {
             let mut bind_group_layouts = vec![Some(globals_layout), Some(data_layout)];
             bind_group_layouts.extend(texture_layout.map(Some));
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -875,13 +873,13 @@ impl WgpuRenderer {
                 label: Some(name),
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {
-                    module,
+                    module: modules.module(vs_entry),
                     entry_point: Some(vs_entry),
                     buffers: &[],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
-                    module,
+                    module: modules.module(fs_entry),
                     entry_point: Some(fs_entry),
                     targets: color_targets,
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -916,7 +914,7 @@ impl WgpuRenderer {
             wgpu::PrimitiveTopology::TriangleStrip,
             &[Some(color_target.clone())],
             1,
-            &shader_module,
+            &shader_modules,
         );
 
         let shadows = create_pipeline(
@@ -929,7 +927,7 @@ impl WgpuRenderer {
             wgpu::PrimitiveTopology::TriangleStrip,
             &[Some(color_target.clone())],
             1,
-            &shader_module,
+            &shader_modules,
         );
 
         let path_rasterization = create_pipeline(
@@ -946,7 +944,7 @@ impl WgpuRenderer {
                 write_mask: wgpu::ColorWrites::ALL,
             })],
             path_sample_count,
-            &shader_module,
+            &shader_modules,
         );
 
         let paths_blend = wgpu::BlendState {
@@ -976,7 +974,7 @@ impl WgpuRenderer {
                 write_mask: wgpu::ColorWrites::ALL,
             })],
             1,
-            &shader_module,
+            &shader_modules,
         );
 
         let underlines = create_pipeline(
@@ -989,7 +987,7 @@ impl WgpuRenderer {
             wgpu::PrimitiveTopology::TriangleStrip,
             &[Some(color_target.clone())],
             1,
-            &shader_module,
+            &shader_modules,
         );
 
         let mono_sprites = create_pipeline(
@@ -1002,7 +1000,7 @@ impl WgpuRenderer {
             wgpu::PrimitiveTopology::TriangleStrip,
             &[Some(color_target.clone())],
             1,
-            &shader_module,
+            &shader_modules,
         );
 
         let subpixel_sprites = if let Some(subpixel_module) = &subpixel_shader_module {
@@ -1049,7 +1047,7 @@ impl WgpuRenderer {
             wgpu::PrimitiveTopology::TriangleStrip,
             &[Some(color_target.clone())],
             1,
-            &shader_module,
+            &shader_modules,
         );
 
         let surfaces = create_pipeline(
@@ -1062,7 +1060,7 @@ impl WgpuRenderer {
             wgpu::PrimitiveTopology::TriangleStrip,
             &[Some(color_target)],
             1,
-            &shader_module,
+            &shader_modules,
         );
 
         WgpuPipelines {
