@@ -4712,7 +4712,7 @@ impl Window {
 
             self.next_frame.scene.insert_primitive(PolychromeSprite {
                 order: 0,
-                pad: 0,
+                pixelated: false.into(),
                 grayscale: false.into(),
                 bounds,
                 corner_radii: Default::default(),
@@ -4806,6 +4806,44 @@ impl Window {
         frame_index: usize,
         grayscale: bool,
     ) -> Result<()> {
+        self.paint_image_sprite(
+            bounds,
+            image_bounds,
+            corner_radii,
+            data,
+            frame_index,
+            grayscale,
+            false,
+        )
+    }
+
+    /// Paint an image stretched over `bounds` with nearest-neighbor sampling instead of the
+    /// linear filtering of [`Self::paint_image`], so an upscaled low-resolution image (a small
+    /// software framebuffer, pixel art) keeps crisp, square pixels. It draws in order with the
+    /// other primitives like any image.
+    ///
+    /// This method will panic if the frame_index is not valid. It should only be called as part
+    /// of the paint phase of element drawing.
+    pub fn paint_image_pixelated(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+    ) -> Result<()> {
+        self.paint_image_sprite(bounds, bounds, corner_radii, data, frame_index, false, true)
+    }
+
+    fn paint_image_sprite(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+        pixelated: bool,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let visible_bounds = bounds.intersect(&image_bounds);
@@ -4884,7 +4922,7 @@ impl Window {
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             order: 0,
-            pad: 0,
+            pixelated: pixelated.into(),
             grayscale: grayscale.into(),
             bounds: visible_bounds_snapped,
             content_mask,
