@@ -624,6 +624,27 @@ impl MouseMoveEvent {
     }
 }
 
+/// Relative pointer motion from the platform, delivered only while the pointer is locked with
+/// [`Window::lock_pointer`](crate::Window::lock_pointer). It carries the physical mouse movement
+/// in logical pixels, unbounded by the screen edges, and no position: the pointer stays where it
+/// was locked, which is also where hit testing happens.
+#[derive(Clone, Debug, Default)]
+pub struct PointerMotionEvent {
+    /// The movement since the previous event, in logical pixels.
+    pub delta: Point<Pixels>,
+
+    /// The modifiers that were held down when the mouse was moved.
+    pub modifiers: Modifiers,
+}
+
+impl Sealed for PointerMotionEvent {}
+impl InputEvent for PointerMotionEvent {
+    fn to_platform_input(self) -> PlatformInput {
+        PlatformInput::PointerMotion(self)
+    }
+}
+impl MouseEvent for PointerMotionEvent {}
+
 /// One step of scrolling from a mouse wheel, trackpad, or touch pan.
 #[derive(Clone, Debug, Default)]
 pub struct ScrollEvent {
@@ -926,6 +947,8 @@ pub enum PlatformInput {
     MouseMove(MouseMoveEvent),
     /// The mouse exited the window.
     MouseExited(MouseExitEvent),
+    /// The mouse was moved while the pointer is locked.
+    PointerMotion(PointerMotionEvent),
     /// A mouse wheel or trackpad scrolled. Touch pans reach the window as
     /// [`PlatformInput::Touch`] and are recognized into scrolls by GPUI.
     Scroll(ScrollEvent),
@@ -954,6 +977,7 @@ impl PlatformInput {
             PlatformInput::MouseMove(event) => Some(event),
             PlatformInput::MousePressure(event) => Some(event),
             PlatformInput::MouseExited(event) => Some(event),
+            PlatformInput::PointerMotion(event) => Some(event),
             PlatformInput::Scroll(event) => Some(event),
             PlatformInput::Pinch(event) => Some(event),
             PlatformInput::LongPress(event) => Some(event),
@@ -974,6 +998,7 @@ impl PlatformInput {
             PlatformInput::MouseMove(_) => None,
             PlatformInput::MousePressure(_) => None,
             PlatformInput::MouseExited(_) => None,
+            PlatformInput::PointerMotion(_) => None,
             PlatformInput::Scroll(_) => None,
             PlatformInput::Pinch(_) => None,
             PlatformInput::LongPress(_) => None,
@@ -996,6 +1021,7 @@ impl PlatformInput {
             PlatformInput::MousePressure(_) => "mouse_pressure",
             PlatformInput::MouseMove(_) => "mouse_move",
             PlatformInput::MouseExited(_) => "mouse_exited",
+            PlatformInput::PointerMotion(_) => "pointer_motion",
             PlatformInput::Scroll(_) => "scroll",
             PlatformInput::Pinch(_) => "pinch",
             PlatformInput::LongPress(_) => "long_press",
@@ -1018,6 +1044,7 @@ impl PlatformInput {
             | PlatformInput::MousePressure(_)
             | PlatformInput::MouseMove(_)
             | PlatformInput::MouseExited(_)
+            | PlatformInput::PointerMotion(_)
             | PlatformInput::Scroll(_)
             | PlatformInput::Pinch(_)
             | PlatformInput::LongPress(_)

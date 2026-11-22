@@ -210,8 +210,8 @@ pub use interactive::{
     KeyboardButton, KeyboardClickEvent, LongPressEvent, ModifiersChangedEvent, MouseButton,
     MouseClickEvent, MouseDownEvent, MouseEvent, MouseExitEvent, MouseMoveEvent,
     MousePressureEvent, MouseUpEvent, NavigationDirection, PinchEvent, PlatformInput,
-    PressureStage, ScrollDelta, ScrollEvent, ScrollSource, TouchClickEvent, TouchDragEvent,
-    TouchEvent, TouchId, TouchPhase,
+    PointerMotionEvent, PressureStage, ScrollDelta, ScrollEvent, ScrollSource, TouchClickEvent,
+    TouchDragEvent, TouchEvent, TouchId, TouchPhase,
 };
 pub use keymap::{
     BindingIndex, ContextEntry, KeyBinding, KeyBindingContextPredicate, KeyBindingMetaIndex,

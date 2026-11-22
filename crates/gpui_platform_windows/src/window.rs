@@ -2,6 +2,7 @@
 
 mod direct_manipulation;
 mod events;
+mod pointer_lock;
 mod registry;
 
 use std::{
@@ -191,6 +192,7 @@ struct WindowsWindowState {
     resizing_cursor: Cell<bool>,
     caption_button_press: Cell<CaptionButtonPress>,
     pending_caption_cancel: Cell<Option<Task<()>>>,
+    pointer_lock: Cell<Option<pointer_lock::PointerLock>>,
 
     display: Cell<WindowsDisplay>,
     /// An explicit placement or a restore is already sized for the destination.
@@ -275,6 +277,7 @@ impl WindowsWindowState {
             resizing_cursor: Cell::new(false),
             caption_button_press: Cell::new(caption_button_press),
             pending_caption_cancel: Cell::new(None),
+            pointer_lock: Cell::new(None),
             display: Cell::new(display),
             pending_dpi_change_frame: Cell::new(None),
             pending_show: Cell::new(None),
@@ -502,7 +505,12 @@ impl WindowsWindowInner {
             if self.state.resizing_cursor.get() || !IsWindowEnabled(self.hwnd).as_bool() {
                 return false;
             }
-            SetCursor(cursor);
+            // maynard: a locked pointer stays hidden (pointer_lock).
+            SetCursor(if self.is_pointer_locked() {
+                None
+            } else {
+                cursor
+            });
         }
         true
     }
@@ -1322,6 +1330,18 @@ impl PlatformWindow for WindowsWindow {
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         self.state.renderer.borrow().sprite_atlas()
+    }
+
+    fn lock_pointer(&self) -> bool {
+        self.inner.lock_pointer(self.hwnd)
+    }
+
+    fn unlock_pointer(&self) {
+        self.inner.unlock_pointer();
+    }
+
+    fn is_pointer_locked(&self) -> bool {
+        self.inner.is_pointer_locked()
     }
 
     fn get_raw_handle(&self) -> HWND {

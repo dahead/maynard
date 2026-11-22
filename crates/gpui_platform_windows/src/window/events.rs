@@ -92,6 +92,12 @@ impl WindowsWindowInner {
             WM_CLOSE => self.handle_close_msg(),
             WM_DESTROY => self.handle_destroy_msg(),
             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
+            WM_INPUT => self.handle_raw_input_msg(lparam),
+            WM_KILLFOCUS => {
+                // Never keep the pointer trapped in a window that lost the focus.
+                self.unlock_pointer();
+                None
+            }
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(handle),
             WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
             // Treat double click as a second single click, since we track the double clicks ourselves.
@@ -280,6 +286,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_destroy_msg(&self) -> Option<isize> {
+        self.unlock_pointer();
         self.destroyed.set(true);
         // Windows also destroys owned windows when their owner is destroyed.
         self.unregister();
@@ -299,6 +306,10 @@ impl WindowsWindowInner {
     }
 
     fn handle_mouse_move_msg(&self, handle: HWND, lparam: LPARAM, wparam: WPARAM) -> Option<isize> {
+        // While the pointer is locked, its motion arrives as raw input instead.
+        if self.is_pointer_locked() {
+            return Some(0);
+        }
         self.start_tracking_mouse(handle, TME_LEAVE);
 
         let x = lparam.signed_loword() as f32;
@@ -889,8 +900,11 @@ impl WindowsWindowInner {
 
         let this = self.clone();
 
-        if !activated && let Some(platform) = self.resources.platform.upgrade() {
-            platform.restore_cursor_visibility();
+        if !activated {
+            this.unlock_pointer();
+            if let Some(platform) = self.resources.platform.upgrade() {
+                platform.restore_cursor_visibility();
+            }
         }
 
         // When the window is activated (gains focus), reset the modifier tracking state.
