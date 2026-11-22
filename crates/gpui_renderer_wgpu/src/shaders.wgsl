@@ -1481,7 +1481,8 @@ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
 
 struct PolychromeSprite {
     order: u32,
-    pad: u32,
+    // maynard: samples the nearest texel instead of filtering, for crisp upscaled pixel art.
+    pixelated: u32,
     tile: AtlasTile,
     grayscale: u32,
     opacity: f32,
@@ -1503,6 +1504,7 @@ struct PolySpriteVarying {
     @location(4) @interpolate(flat) bounds: vec4<f32>,
     @location(5) @interpolate(flat) corner_radii: vec4<f32>,
     @location(6) @interpolate(flat) grayscale: u32,
+    @location(7) @interpolate(flat) pixelated: u32,
 }
 
 // The texture coordinates of the centers of a tile's first and last texels. Sampling between
@@ -1530,14 +1532,20 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     out.bounds = vec4<f32>(sprite.bounds.origin, sprite.bounds.size);
     out.corner_radii = corners_to_vec4(sprite.corner_radii);
     out.grayscale = sprite.grayscale;
+    out.pixelated = sprite.pixelated;
     return out;
 }
 
 @fragment
 fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     // An image drawn bigger than it is samples past its outermost texel centers.
-    let tile_position = clamp(
+    var tile_position = clamp(
         input.tile_position, input.tile_texel_centers.xy, input.tile_texel_centers.zw);
+    if (input.pixelated != 0u) {
+        // maynard: nearest-neighbor, the linear sampler returns exactly the texel at its center.
+        let atlas_size = vec2<f32>(textureDimensions(t_sprite, 0));
+        tile_position = (floor(tile_position * atlas_size) + 0.5) / atlas_size;
+    }
     var color = textureSample(t_sprite, s_sprite, tile_position);
     if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
         return blend_color(color, input.opacity);

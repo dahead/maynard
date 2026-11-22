@@ -1157,7 +1157,8 @@ impl From<SubpixelSprite> for Primitive {
 #[expect(missing_docs)]
 pub struct PolychromeSprite {
     pub order: DrawOrder,
-    pub pad: u32,
+    /// Samples the nearest texel instead of filtering, for crisp upscaled pixel art.
+    pub pixelated: PaddedBool32,
     pub tile: AtlasTile,
     pub grayscale: PaddedBool32,
     pub opacity: f32,
