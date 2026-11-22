@@ -3083,6 +3083,30 @@ impl Window {
         self.mouse_position
     }
 
+    /// Locks the pointer to this window for relative mouse input, as first-person views need:
+    /// the cursor is hidden and captured, ordinary mouse moves stop, and every physical mouse
+    /// movement arrives as a [`PointerMotionEvent`] with a relative delta, without a screen edge.
+    /// Buttons and the wheel keep working at the position where the pointer was locked.
+    ///
+    /// Works only while the window is active. Returns false when the platform cannot lock the
+    /// pointer, and then nothing changes. The platform releases the lock by itself when the
+    /// window loses focus; [`Self::is_pointer_locked`] tells whether it still holds.
+    pub fn lock_pointer(&mut self) -> bool {
+        self.platform_window.lock_pointer()
+    }
+
+    /// Releases a pointer lock taken with [`Self::lock_pointer`]; the cursor shows again where
+    /// it was locked. Does nothing when the pointer is not locked.
+    pub fn unlock_pointer(&mut self) {
+        self.platform_window.unlock_pointer();
+    }
+
+    /// Whether the pointer is locked to this window, which turns false again as soon as the
+    /// platform lost the lock (focus loss, the compositor revoking it).
+    pub fn is_pointer_locked(&self) -> bool {
+        self.platform_window.is_pointer_locked()
+    }
+
     /// Captures the pointer for the given hitbox. While captured, all mouse move and mouse up
     /// events will be routed to listeners that check this hitbox's `is_hovered` status,
     /// regardless of actual hit testing. This enables drag operations that continue
@@ -5319,7 +5343,9 @@ impl Window {
         let old_modality = self.last_input_modality;
         self.last_input_modality = match &event {
             PlatformInput::KeyDown(_) => InputModality::Keyboard,
-            PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
+            PlatformInput::MouseMove(_)
+            | PlatformInput::MouseDown(_)
+            | PlatformInput::PointerMotion(_) => InputModality::Mouse,
             PlatformInput::Touch(_) => InputModality::Touch,
             _ => self.last_input_modality,
         };
@@ -5356,6 +5382,11 @@ impl Window {
             PlatformInput::MouseExited(mouse_exited) => {
                 self.modifiers = mouse_exited.modifiers;
                 PlatformInput::MouseExited(mouse_exited)
+            }
+            // Locked pointer motion has no position: the pointer stays where it was locked.
+            PlatformInput::PointerMotion(pointer_motion) => {
+                self.modifiers = pointer_motion.modifiers;
+                PlatformInput::PointerMotion(pointer_motion)
             }
             PlatformInput::ModifiersChanged(modifiers_changed) => {
                 self.modifiers = modifiers_changed.modifiers;
