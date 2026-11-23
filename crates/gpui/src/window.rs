@@ -1304,6 +1304,8 @@ pub struct Window {
     rendered_entity_stack: Vec<EntityId>,
     element_offset_stack: Vec<Point<Pixels>>,
     element_opacity: f32,
+    /// The turn of the glyphs painted now ([`Window::with_rotated_text`]), in scaled pixels.
+    glyph_transformation: Option<TransformationMatrix>,
     content_mask_stack: Vec<ContentMask<Pixels>>,
     requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
@@ -2533,6 +2535,7 @@ impl Window {
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
+            glyph_transformation: None,
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input: None,
@@ -4812,6 +4815,34 @@ impl Window {
         result
     }
 
+    /// Paints the text that `f` paints turned clockwise by `angle` around `origin` (window coordinates), for labels
+    /// that run along a line such as a book's spine (`-π/2` runs upward). Glyphs are rasterized upright as always
+    /// and turned on the GPU, without subpixel antialiasing; emoji stay upright. Calls nest.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn with_rotated_text<R>(
+        &mut self,
+        origin: Point<Pixels>,
+        angle: crate::Radians,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint();
+        let o = origin.scale(self.scale_factor());
+        let turn = TransformationMatrix::unit()
+            .translate(o)
+            .rotate(angle)
+            .translate(point(ScaledPixels(-o.x.0), ScaledPixels(-o.y.0)));
+        let previous = self.glyph_transformation;
+        self.glyph_transformation = Some(
+            previous
+                .unwrap_or(TransformationMatrix::unit())
+                .compose(turn),
+        );
+        let result = f(self);
+        self.glyph_transformation = previous;
+        result
+    }
+
     /// Perform prepaint on child elements in a "retryable" manner, so that any side effects
     /// of prepaints can be discarded before prepainting again. This is used to support autoscroll
     /// where we need to prepaint children to detect the autoscroll bounds, then adjust the
@@ -5504,7 +5535,8 @@ impl Window {
             content_mask: state.content_mask,
             font_id,
             font_size,
-            subpixel_rendering: state.subpixel_rendering,
+            // maynard: a turned glyph's subpixels would not line up with the screen's.
+            subpixel_rendering: state.subpixel_rendering && self.glyph_transformation.is_none(),
             color: state.color,
             dilation: state.dilation,
         }
@@ -5530,6 +5562,17 @@ impl Window {
             (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
         );
         let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
+        let transformation = self.glyph_transformation;
+        // maynard: turned text lies elsewhere than its upright bounds, so the GPU clips each of
+        // its glyphs instead of the upright bounds being culled against the mask here.
+        let cull_mask = if transformation.is_some() {
+            Bounds::new(
+                point(ScaledPixels(-1.0e9), ScaledPixels(-1.0e9)),
+                size(ScaledPixels(2.0e9), ScaledPixels(2.0e9)),
+            )
+        } else {
+            state.content_mask.bounds
+        };
         let params = RenderGlyphParams {
             font_id: state.font_id,
             glyph_id,
@@ -5544,7 +5587,7 @@ impl Window {
         if let Some((bounds, tile)) = self.glyph_cache.resolve_glyph(
             params,
             integer_origin,
-            state.content_mask.bounds,
+            cull_mask,
             &self.text_system,
             &self.sprite_atlas,
         )? {
@@ -5566,7 +5609,7 @@ impl Window {
                     content_mask: state.content_mask,
                     color: state.color,
                     tile,
-                    transformation: TransformationMatrix::unit(),
+                    transformation: transformation.unwrap_or(TransformationMatrix::unit()),
                 });
             }
         }
