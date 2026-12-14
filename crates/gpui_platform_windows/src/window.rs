@@ -2111,7 +2111,7 @@ unsafe extern "system" fn window_procedure(
     result
 }
 
-fn get_module_handle() -> HMODULE {
+pub(crate) fn get_module_handle() -> HMODULE {
     unsafe {
         let mut h_module = std::mem::zeroed();
         GetModuleHandleExW(

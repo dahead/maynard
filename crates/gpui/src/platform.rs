@@ -24,8 +24,8 @@ use crate::{
     BackgroundExecutor, Bounds, Corners, DEFAULT_WINDOW_SIZE, DevicePixels, DispatchEventResult,
     Edges, ExternalDragPayload, Font, FontId, FontMetrics, FontRun, ForegroundExecutor, GlyphId,
     GpuSpecs, Hsla, Image, Keymap, LineLayout, MissingGlyphSink, Pixels, PlatformGestures,
-    PlatformInput, Point, Priority, RenderGlyphParams, RenderImageParams, RenderSvgParams, Scene,
-    ShapedGlyph, ShapedRun, SharedString, Size, SystemWindowTab, Task, TileId, Window,
+    PlatformInput, Point, Priority, RenderGlyphParams, RenderImageParams, RenderSvgParams, Rgba,
+    Scene, ShapedGlyph, ShapedRun, SharedString, Size, SystemWindowTab, Task, TileId, Window,
     WindowControlArea, point, px, size,
 };
 #[cfg(test)]
@@ -447,6 +447,24 @@ pub trait Platform: 'static {
     /// Whether a single path prompt can select both files and directories.
     fn can_select_mixed_files_and_dirs(&self) -> bool {
         false
+    }
+
+    /// Whether the user can pick a color from the screen ([`Platform::pick_screen_color`]); the
+    /// answer may need to ask the system first (Linux: the desktop portal).
+    fn can_pick_screen_color(&self) -> oneshot::Receiver<bool> {
+        let (tx, rx) = oneshot::channel();
+        tx.send(false).ok();
+        rx
+    }
+
+    /// Lets the user pick the color of a pixel anywhere on the screen; `None` when cancelled.
+    fn pick_screen_color(&self) -> oneshot::Receiver<Result<Option<Rgba>>> {
+        let (tx, rx) = oneshot::channel();
+        tx.send(Err(anyhow::anyhow!(
+            "picking a color from the screen is not supported on this platform"
+        )))
+        .ok();
+        rx
     }
     fn reveal_path(&self, path: &Path);
     fn open_with_system(&self, path: &Path);
