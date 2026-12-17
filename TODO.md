@@ -7,22 +7,6 @@ Offene Vorhaben. Die Nummern bleiben fest: Erledigtes wird entfernt, die übrige
 Wie der Text-Input (`gpui_text_input`) sollen allgemeine Controls aus filemar, ohne dessen Fachlichkeit, als
 eigene Crates nach maynard (hier committen, filemar übernimmt sie mit `make sync-maynard`). Reihenfolge:
 
-3. **Fokus und Tab-Stopps** (`Control`, Fokusring erst nach Tastatur, Tab bleibt im Dialog, Hineinscrollen).
-   - Hineinscrollen, Senderseite: ausgelöst von einer Navigationstaste (Tab, Pfeile, Pos1/Ende, Bild auf/ab, ohne
-     Modifier; ein Enum, einmal aus dem Tastendruck gelesen), wenn sich der Fokus dabei geändert hat, statt von
-     „neu fokussiert und letzte Eingabe Tastatur“ beim Vorbereiten des Zeichnens (das trifft auch Fokuswechsel aus dem
-     Programm). Das Control trägt in das Ziel (`gpui_scroll_area::RevealTarget`) seine Grenzen und seinen Clip ein;
-     auch der Slider wird so Sender (bisher meldet er sich gar nicht).
-   - Fokusfalle: bisher geht `cycle` bis zu 512 Schritte, bis irgendwo im Kontext-Stack „Dialog“ steht (Teilstring;
-     zwei Dialoge übereinander unterscheidet das nicht, darum hat der Farbdialog eine eigene Kopie der Schleife). Neu
-     ein Typ für die Falle mit ihrem `FocusHandle`: aktiv ist die innerste Falle, die den Fokus enthält; Tab geht
-     `focus_next`/`focus_prev` weiter, bis der Fokus wieder in ihr ist, und hört auf, sobald sich ein Tab-Stopp
-     wiederholt; ist keiner erreichbar, bekommt die Falle selbst den Fokus. Tab wirkt auch, wenn nichts fokussiert
-     ist. Die Richtung ist ein eigenes kleines Enum in maynard (`Step` liegt in `filemar-core`). Keine globale
-     Tabelle, in die sich jede Falle in jedem Frame einträgt: der Dialog-Host kennt die offenen Ebenen.
-   - Offen, zu entscheiden: wohin der Fokus beim Schließen zurückgeht. Bisher verstreut: Dropdown und Farbwahl geben
-     ihn ans vorige Element zurück, Dialoge und Kontextmenüs an die Liste. Wird das ein eigener Typ (vorheriges
-     Element oder Liste)?
 4. Offen, erst nach 1–3: Buttons, Checkbox, Toggle, Radio, Slider, Zahlenfeld, auswählbarer Nur-Lese-Text. Bringt
    wenig, solange maynard keine Widget-Bibliothek für andere Programme sein soll; Slider und Zahlenfeld bräuchten
    statt `Bounded` einen allgemeinen Trait, das Dropdown bliebe ein filemar-Adapter über dem Menü.
