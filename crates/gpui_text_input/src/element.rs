@@ -1,19 +1,20 @@
 //! Painting of a one-line [`TextInput`] (the shaped line, selection, caret and input method marking) and the
-//! field's element tree. Colors and the scroll bar of several lines come from the host; the open context menu lies
-//! at the click.
+//! field's element tree. Colors, the scroll bar's of several lines too, come from the host; the open context menu
+//! lies at the click.
 
 use super::area_element::AreaElement;
 use super::host::{FieldColors, host};
 use super::input::TextInput;
 use super::painted::{CARET, scroll_for};
 use gpui::{
-    App, Bounds, ContentMask, Context, CursorStyle, Element, ElementId, ElementInputHandler,
+    App, Axis, Bounds, ContentMask, Context, CursorStyle, Element, ElementId, ElementInputHandler,
     Entity, GlobalElementId, InteractiveElement as _, IntoElement, LayoutId, MouseButton,
     PaintQuad, ParentElement as _, Pixels, Render, ShapedLine, StatefulInteractiveElement as _,
     Style, Styled as _, TextRun, UnderlineStyle, Window, div, fill, point, px, relative, size,
 };
 use gpui_popup::Placement;
 use gpui_popup_menu::PopupMenu;
+use gpui_scroll_area::{RevealTarget, Scrollbar};
 
 /// The field's line; drawn inside whatever frame the owner puts around it.
 pub(crate) struct TextElement {
@@ -152,8 +153,8 @@ impl Element for TextElement {
             let revealed = self.input.update(cx, |input, _| {
                 input.parts_mut().1.update(scroll, focused, window)
             });
-            if revealed && let Some(host) = host(cx) {
-                host.reveal(bounds, window);
+            if revealed {
+                RevealTarget::drawn_at(bounds, window).reveal(window, cx);
             }
         }
         Prepainted {
@@ -234,10 +235,12 @@ impl Render for TextInput {
                                 colors,
                             }),
                     )
-                    .children(
-                        host.as_ref()
-                            .and_then(|h| h.scrollbar(area.scroll(), window, cx)),
-                    ),
+                    .child(Scrollbar::new(
+                        "scrollbar",
+                        area.scroll(),
+                        Axis::Vertical,
+                        colors.scrollbar,
+                    )),
             ),
             None => div().items_center().child(TextElement {
                 input: cx.entity(),

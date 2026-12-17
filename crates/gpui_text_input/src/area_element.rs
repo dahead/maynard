@@ -1,17 +1,18 @@
 //! The lines of a multi-line [`TextInput`] ([`TextInput::multiline`]), for lists with one entry per
 //! line: every line shaped, the selection across lines, the caret, and the field scrolled so the caret stays in
-//! view – sideways together, vertically with the host's overlay scroll bar.
+//! view – sideways together, vertically with an overlay scroll bar.
 
 use super::area::{Revealed, shape};
-use super::host::{FieldColors, host};
+use super::host::FieldColors;
 use super::input::TextInput;
 use super::lines::row_of;
-use super::painted::{CARET, scroll_for, scrolled_into_view};
+use super::painted::{CARET, scroll_for};
 use gpui::{
     App, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
     Hsla, LayoutId, PaintQuad, Pixels, Point, ShapedLine, Style, TextRun, UnderlineStyle, Window,
     fill, point, px, relative, size,
 };
+use gpui_scroll_area::{RevealTarget, scrolled_into_view};
 use std::ops::Range;
 
 /// The runs of the line `range` of the text: underlined where it overlaps the IME's `marked` text.
@@ -223,8 +224,8 @@ impl Element for AreaElement {
                 }
                 painted.update(scroll, focused, window)
             });
-            if revealed && let Some(host) = host(cx) {
-                host.reveal(target, window);
+            if revealed {
+                RevealTarget::drawn_at(target, window).reveal(window, cx);
             }
         }
         if scrolled {

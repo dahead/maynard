@@ -2630,6 +2630,7 @@ dependencies = [
  "gpui",
  "gpui_popup",
  "gpui_popup_menu",
+ "gpui_scroll_area",
  "unicode-segmentation",
 ]
 
