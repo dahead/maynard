@@ -2596,6 +2596,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpui_scroll_area"
+version = "0.3.0"
+dependencies = [
+ "gpui",
+]
+
+[[package]]
 name = "gpui_shared_string"
 version = "0.3.0"
 dependencies = [
