@@ -5,6 +5,7 @@ members = [
     "crates/gpui",
     "crates/gpui_color_dialog",
     "crates/gpui_macros",
+    "crates/gpui_text_input",
     "crates/gpui_platform",
     "crates/gpui_platform_apple",
     "crates/gpui_platform_ios",
