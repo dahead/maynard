@@ -1,9 +1,9 @@
 //! What the last paint of a field left behind for the pointer and the input method: the field's bounds, how far
-//! the text is moved sideways to keep the caret in view, and whether the field had the focus ([`Painted`]); for a
-//! one-line field also its shaped line ([`PaintedLine`]). Also the arithmetic of keeping the caret in view sideways.
+//! the text is moved sideways to keep the caret in view ([`Painted`]); for a one-line field also its shaped line
+//! ([`PaintedLine`]). Also the arithmetic of keeping the caret in view sideways.
 
 use super::buffer::EditBuffer;
-use gpui::{Bounds, Pixels, Point, ShapedLine, Window, point};
+use gpui::{Bounds, Pixels, Point, ShapedLine, point};
 use std::ops::Range;
 
 /// Width of the caret.
@@ -22,8 +22,6 @@ pub(super) struct Painted {
     bounds: Option<Bounds<Pixels>>,
     /// How far the line is moved to the left so the caret stays inside the field.
     scroll_x: Pixels,
-    /// Had the focus in the last frame (a field reached by Tab scrolls into view once).
-    was_focused: bool,
 }
 
 impl Painted {
@@ -35,17 +33,9 @@ impl Painted {
         self.scroll_x
     }
 
-    pub(super) fn was_focused(&self) -> bool {
-        self.was_focused
-    }
-
-    /// The horizontal scroll and the focus prepaint found. Returns whether the field has just got the focus by
-    /// keyboard (the host then moves it into view, once; the user may scroll it away again).
-    pub(super) fn update(&mut self, scroll: Pixels, focused: bool, window: &Window) -> bool {
+    /// The horizontal scroll prepaint found.
+    pub(super) fn set_scroll_x(&mut self, scroll: Pixels) {
         self.scroll_x = scroll;
-        let revealed = focused && !self.was_focused && window.last_input_was_keyboard();
-        self.was_focused = focused;
-        revealed
     }
 
     /// The field was painted at `bounds`.

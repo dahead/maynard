@@ -99,3 +99,54 @@ fn choosing_select_all_selects_the_text(cx: &mut TestAppContext) {
         assert!(field.menu().is_none());
     });
 }
+
+/// Two fields in a dialog's area 100 px high: one at its top, one 250 px further down, out of view.
+struct Scrolled {
+    trap: gpui_focus::FocusTrap,
+    area: gpui::ScrollHandle,
+    fields: [Entity<TextInput>; 2],
+}
+
+impl Render for Scrolled {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let [first, last] = self.fields.clone();
+        let field = |field| div().flex().flex_none().w(px(300.)).h(px(24.)).child(field);
+        let area = gpui_scroll_area::scroll_area(
+            "area",
+            &self.area,
+            gpui_scroll_area::ScrollAxes::Vertical,
+            gpui_scroll_area::ScrollbarColors::default(),
+        )
+        .flex()
+        .flex_col()
+        .h(px(100.))
+        .child(field(first))
+        .child(div().h(px(250.)).flex_none())
+        .child(field(last));
+        self.trap.around(div()).size_full().child(area)
+    }
+}
+
+#[gpui::test]
+fn a_field_reached_by_tab_is_moved_into_view(cx: &mut TestAppContext) {
+    cx.update(gpui_focus::init);
+    let window = cx.open_window(size(px(800.), px(600.)), |window, cx| Scrolled {
+        trap: gpui_focus::FocusTrap::new(cx),
+        area: gpui::ScrollHandle::new(),
+        fields: [
+            cx.new(|cx| TextInput::new(window, cx)),
+            cx.new(|cx| TextInput::new(window, cx)),
+        ],
+    });
+    let scrolled = window.root(cx).expect("the window's view");
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    let [first, last] = scrolled.read_with(&cx, |s, _| s.fields.clone());
+    cx.update(|window, cx| window.focus(&first.focus_handle(cx), cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    cx.update(|window, cx| assert!(last.focus_handle(cx).is_focused(window)));
+    // The area scrolls to its end: 24 + 250 + 24 - 100.
+    scrolled.read_with(&cx, |s, _| assert_eq!(s.area.offset().y, px(-198.)));
+}

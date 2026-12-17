@@ -12,7 +12,8 @@ use gpui::{
     Hsla, LayoutId, PaintQuad, Pixels, Point, ShapedLine, Style, TextRun, UnderlineStyle, Window,
     fill, point, px, relative, size,
 };
-use gpui_scroll_area::{RevealTarget, scrolled_into_view};
+use gpui_focus::reveal_on_arrival;
+use gpui_scroll_area::scrolled_into_view;
 use std::ops::Range;
 
 /// The runs of the line `range` of the text: underlined where it overlaps the IME's `marked` text.
@@ -210,24 +211,23 @@ impl Element for AreaElement {
                 scrolled = true;
             }
         }
-        if input.painted.scroll_x() != scroll || input.painted.was_focused() != focused || reveal {
-            // The whole field, not its long content, is what a scroll area around it moves into view.
-            let target = if view.size.height > px(0.) {
-                view
-            } else {
-                bounds
-            };
-            let revealed = self.input.update(cx, |input, _| {
+        let focus = input.focus.clone();
+        if input.painted.scroll_x() != scroll || reveal {
+            self.input.update(cx, |input, _| {
                 let (_, painted, shape) = input.parts_mut();
                 if reveal && let Some(area) = shape.area_mut() {
                     area.set_revealed(wanted);
                 }
-                painted.update(scroll, focused, window)
+                painted.set_scroll_x(scroll);
             });
-            if revealed {
-                RevealTarget::drawn_at(target, window).reveal(window, cx);
-            }
         }
+        // The whole field, not its long content, is what a scroll area around it moves into view.
+        let target = if view.size.height > px(0.) {
+            view
+        } else {
+            bounds
+        };
+        reveal_on_arrival(&focus, target, window, cx);
         if scrolled {
             window.request_animation_frame();
         }

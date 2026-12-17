@@ -12,9 +12,10 @@ use gpui::{
     PaintQuad, ParentElement as _, Pixels, Render, ShapedLine, StatefulInteractiveElement as _,
     Style, Styled as _, TextRun, UnderlineStyle, Window, div, fill, point, px, relative, size,
 };
+use gpui_focus::reveal_on_arrival;
 use gpui_popup::Placement;
 use gpui_popup_menu::PopupMenu;
-use gpui_scroll_area::{RevealTarget, Scrollbar};
+use gpui_scroll_area::Scrollbar;
 
 /// The field's line; drawn inside whatever frame the owner puts around it.
 pub(crate) struct TextElement {
@@ -148,15 +149,12 @@ impl Element for TextElement {
             );
             (Some(fill(rect, colors.selection)), None)
         };
-        let focused = input.focus.is_focused(window);
-        if input.painted.scroll_x() != scroll || input.painted.was_focused() != focused {
-            let revealed = self.input.update(cx, |input, _| {
-                input.parts_mut().1.update(scroll, focused, window)
-            });
-            if revealed {
-                RevealTarget::drawn_at(bounds, window).reveal(window, cx);
-            }
+        let focus = input.focus.clone();
+        if input.painted.scroll_x() != scroll {
+            self.input
+                .update(cx, |input, _| input.parts_mut().1.set_scroll_x(scroll));
         }
+        reveal_on_arrival(&focus, bounds, window, cx);
         Prepainted {
             origin: point(left, bounds.top()),
             line: Some(line),
