@@ -2244,7 +2244,7 @@ dependencies = [
 
 [[package]]
 name = "gpui_color_dialog"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "gpui",
 ]
@@ -2603,7 +2603,7 @@ dependencies = [
 
 [[package]]
 name = "gpui_text_input"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "gpui",
  "unicode-segmentation",
