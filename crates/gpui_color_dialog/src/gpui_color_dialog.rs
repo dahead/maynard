@@ -3,7 +3,8 @@
 //! for hue, saturation, lightness, red, green, blue and the hex code), OK and Cancel, "Select…" to pick a color from
 //! the screen (only where the platform can, see [`gpui::App::pick_screen_color`]), and the new color above the
 //! current one. The host shows the dialog's entity where it likes (usually centered over a dimmed window), gives it
-//! the keyboard focus and listens for [`ColorDialogEvent`]. Colors, sizes and texts come from the host
+//! the keyboard focus and listens for [`ColorDialogEvent`]; the dialog is a `gpui_focus::FocusTrap`, so Tab moves
+//! through its fields and buttons and never leaves it. Colors, sizes and texts come from the host
 //! ([`ColorDialogTheme`], [`ColorDialogTexts`]).
 
 mod color;
@@ -19,6 +20,7 @@ use gpui::{
     ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
     fill, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, quad, size,
 };
+use gpui_focus::FocusTrap;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -306,7 +308,8 @@ pub struct ColorDialog {
     theme: ColorDialogTheme,
     texts: ColorDialogTexts,
     honeycomb: Honeycomb,
-    focus: FocusHandle,
+    /// The dialog's element: Tab and Shift+Tab move through its fields and buttons, never out of it.
+    trap: FocusTrap,
     fields: FieldFocus,
     buttons: ButtonFocus,
     draft: Option<Draft>,
@@ -324,7 +327,7 @@ impl EventEmitter<ColorDialogEvent> for ColorDialog {}
 
 impl Focusable for ColorDialog {
     fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+        self.trap.focus_handle().clone()
     }
 }
 
@@ -372,7 +375,7 @@ impl ColorDialog {
             theme,
             texts,
             honeycomb,
-            focus: cx.focus_handle(),
+            trap: FocusTrap::new(cx),
             fields,
             buttons,
             draft: None,
@@ -455,26 +458,7 @@ impl ColorDialog {
                 cx.stop_propagation();
                 self.choose(cx);
             }
-            "tab" => {
-                cx.stop_propagation();
-                self.cycle(modifiers.shift, window, cx);
-            }
             _ => {}
-        }
-    }
-
-    /// Moves the focus to the next (`backwards`: previous) field or button of the dialog, never out of it.
-    fn cycle(&self, backwards: bool, window: &mut Window, cx: &mut App) {
-        // GPUI's Tab order covers the whole window: walk on until the focus is inside the dialog again.
-        for _ in 0..512 {
-            if backwards {
-                window.focus_prev(cx);
-            } else {
-                window.focus_next(cx);
-            }
-            if self.focus.contains_focused(window, cx) && !self.focus.is_focused(window) {
-                return;
-            }
         }
     }
 
@@ -1036,10 +1020,9 @@ impl Render for ColorDialog {
                 .mt(px(8.0))
                 .on_click(cx.listener(|this, _, _, cx| this.pick_from_screen(cx)))
         });
-        div()
-            .id("color-dialog")
+        self.trap
+            .around(div().id("color-dialog"))
             .key_context("ColorDialog")
-            .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .relative()
             .flex()

@@ -2247,6 +2247,7 @@ name = "gpui_color_dialog"
 version = "0.3.0"
 dependencies = [
  "gpui",
+ "gpui_focus",
 ]
 
 [[package]]
