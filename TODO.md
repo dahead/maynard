@@ -7,22 +7,12 @@ Offene Vorhaben. Die Nummern bleiben fest: Erledigtes wird entfernt, die übrige
 Wie der Text-Input (`gpui_text_input`) sollen allgemeine Controls aus filemar, ohne dessen Fachlichkeit, als
 eigene Crates nach maynard (hier committen, filemar übernimmt sie mit `make sync-maynard`). Reihenfolge:
 
-2. **Scroll-Bereich mit Overlay-Scrollbar:** als eigene Crate; der `FieldHost` behält danach nur Farben und Texte.
-   Dazu die Empfängerseite fürs Hineinscrollen:
-   - Bisher legt das fokussierte Control ein `Reveal` in einer thread-lokalen Variable ab, und nur der Scroll-Bereich,
-     dessen Grenzen die Maske auf 1 px treffen, scrollt, nur senkrecht. Einfache Scroll-Listen (Öffnen mit,
-     Tab-Sitzungen, Eigenschaften) und der Slider machen nicht mit.
-   - Neu läuft ein Ziel (`bounds` und `clip` als Wertobjekt) den Weg der Tastenverarbeitung vom fokussierten Element
-     nach außen: jeder Scroll-Bereich darauf scrollt so wenig wie nötig, auf seinen Achsen, und gibt das Ziel
-     beschnitten auf seinen sichtbaren Teil weiter. Verschachtelte Bereiche scrollen so alle, von innen nach außen.
-     Liegt der Clip des Ziels nicht im Bereich (Popup in einer verzögerten Ebene), bleibt der Bereich stehen.
-   - Der Bereich gibt seine Achsen ausdrücklich an (eigener Typ), statt sie aus dem Kind-Element zu erraten. Die
-     Rechnung bleibt `scrolled_into_view` mit Rand.
 3. **Fokus und Tab-Stopps** (`Control`, Fokusring erst nach Tastatur, Tab bleibt im Dialog, Hineinscrollen).
    - Hineinscrollen, Senderseite: ausgelöst von einer Navigationstaste (Tab, Pfeile, Pos1/Ende, Bild auf/ab, ohne
      Modifier; ein Enum, einmal aus dem Tastendruck gelesen), wenn sich der Fokus dabei geändert hat, statt von
      „neu fokussiert und letzte Eingabe Tastatur“ beim Vorbereiten des Zeichnens (das trifft auch Fokuswechsel aus dem
-     Programm). Das Control trägt in das Ziel seine Grenzen und seinen Clip ein.
+     Programm). Das Control trägt in das Ziel (`gpui_scroll_area::RevealTarget`) seine Grenzen und seinen Clip ein;
+     auch der Slider wird so Sender (bisher meldet er sich gar nicht).
    - Fokusfalle: bisher geht `cycle` bis zu 512 Schritte, bis irgendwo im Kontext-Stack „Dialog“ steht (Teilstring;
      zwei Dialoge übereinander unterscheidet das nicht, darum hat der Farbdialog eine eigene Kopie der Schleife). Neu
      ein Typ für die Falle mit ihrem `FocusHandle`: aktiv ist die innerste Falle, die den Fokus enthält; Tab geht
