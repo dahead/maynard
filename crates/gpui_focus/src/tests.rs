@@ -2,7 +2,7 @@
 //! reached.
 
 use super::navigation::NavigationKey;
-use super::{FocusRing, FocusTrap, PreviousFocus, TabDirection, control, init};
+use super::{FocusRing, FocusTrap, PreviousFocus, Restored, TabDirection, control, init};
 use gpui::{
     Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, Keystroke,
     ParentElement as _, Render, ScrollHandle, Styled as _, TestAppContext, VisualTestContext,
@@ -164,7 +164,25 @@ fn the_focus_goes_back_to_the_element_that_had_it_on_opening(cx: &mut TestAppCon
     focus(&dialog, |d| &d.outside, &mut cx);
     let previous = cx.update(|window, cx| PreviousFocus::remember(window, cx));
     focus(&dialog, |d| &d.first, &mut cx);
-    cx.update(|window, cx| previous.restore(window, cx));
+    let trap = dialog.read_with(&cx, |d, _| d.trap.focus_handle().clone());
+    let restored = cx.update(|window, cx| previous.restore(&trap, window, cx));
+    assert_eq!(restored, Restored::Back);
+    assert!(has_focus(&dialog, |d| &d.outside, &mut cx));
+}
+
+#[gpui::test]
+fn a_focus_moved_out_of_the_closing_element_stays_where_it_is(cx: &mut TestAppContext) {
+    let (dialog, mut cx) = open(cx);
+    let previous = cx.update(|window, cx| PreviousFocus::remember(window, cx));
+    let trap = dialog.read_with(&cx, |d, _| d.trap.focus_handle().clone());
+    // Nothing had the focus on opening: the caller decides.
+    focus(&dialog, |d| &d.first, &mut cx);
+    let restored = cx.update(|window, cx| previous.restore(&trap, window, cx));
+    assert_eq!(restored, Restored::Gone);
+    // An answer gave the focus to something outside the dialog: it keeps it.
+    focus(&dialog, |d| &d.outside, &mut cx);
+    let restored = cx.update(|window, cx| previous.restore(&trap, window, cx));
+    assert_eq!(restored, Restored::Elsewhere);
     assert!(has_focus(&dialog, |d| &d.outside, &mut cx));
 }
 

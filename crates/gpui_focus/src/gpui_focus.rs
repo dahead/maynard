@@ -10,7 +10,7 @@
 //!   move it into view. A focus change from the program or the pointer moves nothing. [`init`] starts watching
 //!   the keys, once per application.
 //! - [`PreviousFocus`] is what a dialog, menu or drop-down remembers when it opens, to give the focus back to that
-//!   element when it closes.
+//!   element when it closes, unless what was chosen in it moved the focus elsewhere ([`Restored`]).
 //!
 //! Parts: `navigation` (the keys and moving into view), `trap` (Tab inside a dialog), `control` (the focusable
 //! control and its ring) and `previous` (giving the focus back).
@@ -25,5 +25,5 @@ mod tests;
 
 pub use control::{Control, FocusRing, control};
 pub use navigation::{TabDirection, init, reveal_on_arrival};
-pub use previous::PreviousFocus;
+pub use previous::{PreviousFocus, Restored};
 pub use trap::FocusTrap;
