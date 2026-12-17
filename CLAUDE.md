@@ -14,10 +14,13 @@ home network only), `gpui` (upstream GPUI) and `upstream` (Zed itself).
 - Crates that exist only in the fork: `gpui_text_input` (single/multi-line text field),
   `gpui_color_dialog`, `gpui_popup` (popup placement at a point or beside its opener, measured in
   prepaint, and the `Layer` draw order of popups and dialogs), `gpui_popup_menu` (popup menu and
-  the keyboard cursor of list widgets) and `gpui_scroll_area` (scroll area with overlay scroll bar,
+  the keyboard cursor of list widgets), `gpui_scroll_area` (scroll area with overlay scroll bar,
   and the `RevealTarget` that travels from the focused element out through every scroll area around
-  it). All are pure GPUI code with no platform code; colors and texts come from the host
-  application (`FieldHost`, `MenuHost`, `ScrollbarColors`).
+  it) and `gpui_focus` (focusable `Control` with a focus ring after keyboard input, the
+  `FocusTrap` that keeps Tab inside a dialog, moving what a navigation key reached into view,
+  `PreviousFocus` to give the focus back on close; applications call `gpui_focus::init` once). All
+  are pure GPUI code with no platform code; colors and texts come from the host application
+  (`FieldHost`, `MenuHost`, `ScrollbarColors`, `FocusRing`).
 - Fork commits are one sentence that names the crate and describes the observable behavior, e.g.
   "gpui_text_input's field keeps a left press to itself, so …".
 

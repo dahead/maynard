@@ -2259,6 +2259,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpui_focus"
+version = "0.3.0"
+dependencies = [
+ "gpui",
+ "gpui_scroll_area",
+]
+
+[[package]]
 name = "gpui_http_client"
 version = "0.3.0"
 dependencies = [
