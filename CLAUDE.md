@@ -11,9 +11,11 @@ home network only), `gpui` (upstream GPUI) and `upstream` (Zed itself).
 - Fork-only changes in upstream files are marked with a `// maynard:` comment (or `//! maynard:`,
   `# maynard:`) that says why they differ from upstream. Keep that marker on new divergences so they
   stay findable when merging `gpui/main`.
-- Crates that exist only in the fork: `gpui_text_input` (single/multi-line text field) and
-  `gpui_color_dialog`. Both are pure GPUI code with no platform code; colors, menus and scroll bars
-  come from the host application.
+- Crates that exist only in the fork: `gpui_text_input` (single/multi-line text field),
+  `gpui_color_dialog`, `gpui_popup` (popup placement at a point or beside its opener, measured in
+  prepaint, and the `Layer` draw order of popups and dialogs) and `gpui_popup_menu` (popup menu and
+  the keyboard cursor of list widgets). All are pure GPUI code with no platform code; colors, texts
+  and scroll bars come from the host application (`FieldHost`, `MenuHost`).
 - Fork commits are one sentence that names the crate and describes the observable behavior, e.g.
   "gpui_text_input's field keeps a left press to itself, so …".
 

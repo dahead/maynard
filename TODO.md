@@ -7,24 +7,21 @@ Offene Vorhaben. Die Nummern bleiben fest: Erledigtes wird entfernt, die übrige
 Wie der Text-Input (`gpui_text_input`) sollen allgemeine Controls aus filemar, ohne dessen Fachlichkeit, als
 eigene Crates nach maynard (hier committen, filemar übernimmt sie mit `make sync-maynard`). Reihenfolge:
 
-1. **Popup-Menü** samt Tastatur-Cursor der Listen-Widgets: statt `Glyph`, `ModeIcon`, `KeyboardShortcut`, `Key`/`Step`
-   und filemar-Palette ein Icon-Element, ein Shortcut-Text und eigene Menüfarben und -maße (wie `FieldColors` beim
-   Text-Input). Der Text-Input nimmt sein Kontextmenü dann direkt daher statt über den `FieldHost`.
-   Dazu die Platzierung von Popups:
-   - Bisher schiebt `anchored().snap_to_window…` jedes Popup nur ins Fenster: das Dropdown klappt nie nach oben und
-     verdeckt am unteren Rand seinen Knopf, Untermenüs rechnen mit der Breite des letzten Frames und GPUIs
-     `SwitchAnchor`, die Ränder sind mal 8, mal 4, mal 0.
-   - Neu ein Summentyp für die Platzierung, jede Variante mit ihren eigenen Daten (keine Builder-Methoden, die bei der
-     anderen Variante nichts tun): **am Punkt** (Kontextmenü an Maus oder Tastaturanker, nur ins Fenster schieben) und
-     **neben dem Auslöser** (gewünschte Seite, wenn sie passt, sonst die Gegenseite, sonst die größere; Ausrichtung
-     Anfang/Mitte/Ende). Dropdown, Menüleiste und Befehlsleiste: unten, sonst oben. Untermenü: rechts, sonst links,
-     am Anfang ausgerichtet. Gemessen wird beim Vorbereiten des Zeichnens mit den echten Maßen des Auslösers.
-   - Der Randabstand ist eine benannte Konstante; Fensterrahmen mit Client-Dekoration ziehen ab, wo die Kante nicht
-     gekachelt ist.
-   - Die Zeichenreihenfolge der verzögerten Ebenen (bisher nackte Prioritäten 1, 2, 3, 10, 11) wird ein eigener
-     Ebenen-Typ, ausdrücklich übergeben; ein Popup in einem Dialog liegt über diesem Dialog.
-   - Zu prüfen: GPUIs `anchored().attach(bounds, corner)` klappt schon je Achse um und könnte fürs Dropdown reichen.
-   - Nicht nötig: Rechts-nach-links, Begrenzung auf einen Teilbereich, Rückmeldung der gewählten Seite.
+1. **Popup-Menü** samt Tastatur-Cursor und Platzierung: in maynard fertig (`gpui_popup` mit `Placement`, `Layer`,
+   `PopupArea`, `EDGE_MARGIN` und dem Element `popup`; `gpui_popup_menu` mit `PopupMenu`, `MenuItem`, `Submenu`,
+   `Move`/`Rows` und `MenuHost`; `gpui_text_input` öffnet sein Kontextmenü selbst, `FieldHost::open_menu` ist weg).
+   Offen ist nur noch die Übernahme in filemar:
+   - `MAYNARD_CRATES` im Makefile um `crates/gpui_popup` und `crates/gpui_popup_menu` ergänzen, dann
+     `make sync-maynard`.
+   - `widgets/menu` und `widgets/cursor.rs` durch die Crate ersetzen: `MenuEntry::item(…)` wird
+     `MenuItem::new(…).into()`, `MenuEntry::submenu`/`keyed_submenu` wird `Submenu::new`/`Submenu::keyed`,
+     `MenuEntry::note` wird `MenuItem::note`; `Glyph`/`ModeIcon` als `MenuIcon`, `KeyboardShortcut` als `Keystroke`,
+     `Step` als `Direction`, `Header { color }` als `Chip`, `Move::of_forwarded` als `ForwardedKey::cursor_move`.
+   - Ein `MenuHost` für filemar: Palette als `MenuColors`, Metriken, `KeyboardShortcut::label` als Wortlaut,
+     `widgets::Tooltip` als Tooltip; Key-Kontext des Menüs ist weiter „Menu“.
+   - Popups über `PopupMenu::placed` bzw. `popup`: Dropdown und Menüleiste `Beside` unten, Kontextmenüs `At`;
+     die nackten Prioritäten (1, 2, 10, 11) werden `Layer` (`Layer::WINDOW.popup()`, `.dialog()`,
+     `Layer::deferred` für Hintergrund und Dialog); Textfelder in Dialogen bekommen `on_layer(dialog_layer)`.
 2. **Scroll-Bereich mit Overlay-Scrollbar:** ebenso; der `FieldHost` behält danach nur Farben und Texte.
    Dazu die Empfängerseite fürs Hineinscrollen:
    - Bisher legt das fokussierte Control ein `Reveal` in einer thread-lokalen Variable ab, und nur der Scroll-Bereich,
