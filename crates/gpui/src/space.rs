@@ -468,6 +468,9 @@ pub struct Material {
     pub coat: Option<Coat>,
     /// Which sides are visible.
     pub sides: Sides,
+    /// Whether it keeps the sun from what lies behind it. A sky seen through a window does not, and
+    /// it may be as large as it likes without making the other objects' shadows coarser.
+    pub throws_shadow: bool,
 }
 
 impl Material {
@@ -482,6 +485,7 @@ impl Material {
             roughness: 1.,
             coat: None,
             sides: Sides::Front,
+            throws_shadow: true,
         }
     }
 }
@@ -865,10 +869,11 @@ impl Space {
             .min_by(|one, other| one.distance.total_cmp(&other.distance))
     }
 
-    /// The box around all objects; there is none in an empty space.
-    pub fn extent(&self) -> Option<Extent> {
+    /// The box around the objects that throw shadows; there is none without such an object.
+    pub fn shadow_extent(&self) -> Option<Extent> {
         self.objects
             .iter()
+            .filter(|object| object.material.throws_shadow)
             .map(|object| object.mesh.0.extent.placed(object.placement))
             .reduce(Extent::union)
     }
@@ -1080,6 +1085,29 @@ mod tests {
             };
             assert!((face.meet(ray) - uv).length() < 1e-4);
         }
+    }
+
+    #[test]
+    fn what_throws_no_shadow_does_not_count_for_the_suns_view() {
+        let object = |z: f32, throws_shadow| Object {
+            mesh: Mesh::rectangle(2., 1.).unwrap(),
+            material: Material {
+                throws_shadow,
+                ..Material::matte(LinearRgb::WHITE)
+            },
+            placement: Affine3A::from_translation(Vec3::new(0., 0., z)),
+        };
+        let surroundings = Surroundings {
+            above: LinearRgb::WHITE,
+            around: LinearRgb::WHITE,
+            below: LinearRgb::WHITE,
+        };
+        let extent = |objects| {
+            Space::new(objects, Lighting::new(None, surroundings, vec![]).unwrap()).shadow_extent()
+        };
+        let wall = extent(vec![object(0., true), object(-20., false)]).unwrap();
+        assert_eq!((wall.min().z, wall.max().z), (0., 0.));
+        assert!(extent(vec![object(0., false)]).is_none());
     }
 
     #[test]

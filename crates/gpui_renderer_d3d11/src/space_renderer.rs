@@ -108,6 +108,7 @@ struct Draw {
     /// Its picture and its relief.
     textures: [Option<ID3D11ShaderResourceView>; 2],
     sides: Sides,
+    throws_shadow: bool,
 }
 
 /// A texture that is drawn into and then read.
@@ -472,6 +473,7 @@ impl SpaceRenderer {
                     )?),
                     textures: [picture, relief],
                     sides: object.visible_sides(),
+                    throws_shadow: object.material.throws_shadow,
                 })
             })
             .collect::<Result<_>>()?;
@@ -558,7 +560,9 @@ impl SpaceRenderer {
             let shadows = (&view.shadow_map.drawn, FARTHEST_FROM_SUN);
             begin_pass(context, shadow_map_size, None, Some(shadows));
             if view.stage.space.lighting().sun().is_some() {
-                self.draw_objects(&view.stage, |_| &self.pipelines.shadow_map);
+                self.draw_objects(&view.stage, |draw| {
+                    draw.throws_shadow.then_some(&self.pipelines.shadow_map)
+                });
             }
             view.stage.shadows_drawn = true;
         }
@@ -566,7 +570,7 @@ impl SpaceRenderer {
         let half = canvas.size.half();
         let depths = (&canvas.depth.drawn, FARTHEST_FROM_EYE);
         begin_pass(context, half, None, Some(depths));
-        self.draw_objects(&view.stage, |_| &self.pipelines.depth);
+        self.draw_objects(&view.stage, |_| Some(&self.pipelines.depth));
 
         // `depth_map` and `raw_openness_map` of the shaders.
         const DEPTH_MAP_SLOT: u32 = 4;
@@ -606,13 +610,17 @@ impl SpaceRenderer {
             let samplers = [self.surface_sampler.clone(), self.shadow_sampler.clone()];
             context.PSSetSamplers(0, Some(&samplers));
         }
-        self.draw_objects(&view.stage, |sides| match sides {
-            Sides::Front => &self.pipelines.nearest_front,
-            Sides::Both => &self.pipelines.nearest_both,
+        self.draw_objects(&view.stage, |draw| {
+            Some(match draw.sides {
+                Sides::Front => &self.pipelines.nearest_front,
+                Sides::Both => &self.pipelines.nearest_both,
+            })
         });
-        self.draw_objects(&view.stage, |sides| match sides {
-            Sides::Front => &self.pipelines.surface_front,
-            Sides::Both => &self.pipelines.surface_both,
+        self.draw_objects(&view.stage, |draw| {
+            Some(match draw.sides {
+                Sides::Front => &self.pipelines.surface_front,
+                Sides::Both => &self.pipelines.surface_both,
+            })
         });
         // SAFETY: both textures have the same size and format, and only the source has several
         // samples.
@@ -621,13 +629,14 @@ impl SpaceRenderer {
         };
     }
 
-    fn draw_objects<'a>(&'a self, stage: &Stage, pipeline: impl Fn(Sides) -> &'a Pipeline) {
+    /// Draws the objects `pipeline` has one for.
+    fn draw_objects<'a>(&'a self, stage: &Stage, pipeline: impl Fn(&Draw) -> Option<&'a Pipeline>) {
         let context = &self.context;
         for draw in &stage.draws {
-            let Some(mesh) = self.meshes.get(&draw.mesh) else {
+            let (Some(pipeline), Some(mesh)) = (pipeline(draw), self.meshes.get(&draw.mesh)) else {
                 continue;
             };
-            pipeline(draw.sides).bind(context);
+            pipeline.bind(context);
             // SAFETY: all objects belong to this context's device and are alive, and a `Mesh` has no
             // index past its vertices.
             unsafe {

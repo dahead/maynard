@@ -52,6 +52,7 @@ struct Draw {
     uniform_offset: u32,
     textures: wgpu::BindGroup,
     sides: Sides,
+    throws_shadow: bool,
 }
 
 /// The elements on a sheet as a texture.
@@ -460,6 +461,7 @@ impl SpaceRenderer {
                         ],
                     ),
                     sides: object.visible_sides(),
+                    throws_shadow: object.material.throws_shadow,
                 }
             })
             .collect();
@@ -588,13 +590,15 @@ impl SpaceRenderer {
             let mut pass = depth_pass(encoder, "space_shadow_map", &view.stage.shadow_map, 1.);
             if view.stage.space.lighting().sun().is_some() {
                 pass.set_bind_group(0, &frame, &[]);
-                self.draw_objects(&view.stage, &mut pass, |_| &self.pipelines.shadow_map);
+                self.draw_objects(&view.stage, &mut pass, |draw| {
+                    draw.throws_shadow.then_some(&self.pipelines.shadow_map)
+                });
             }
         }
         {
             let mut pass = depth_pass(encoder, "space_depth", &canvas.depth, 0.);
             pass.set_bind_group(0, &frame, &[]);
-            self.draw_objects(&view.stage, &mut pass, |_| &self.pipelines.depth);
+            self.draw_objects(&view.stage, &mut pass, |_| Some(&self.pipelines.depth));
         }
         {
             let depths = group(
@@ -648,29 +652,34 @@ impl SpaceRenderer {
                 Some(&canvas.sample_depth),
             );
             pass.set_bind_group(0, &light, &[]);
-            self.draw_objects(&view.stage, &mut pass, |sides| match sides {
-                Sides::Front => &self.pipelines.nearest_front,
-                Sides::Both => &self.pipelines.nearest_both,
+            self.draw_objects(&view.stage, &mut pass, |draw| {
+                Some(match draw.sides {
+                    Sides::Front => &self.pipelines.nearest_front,
+                    Sides::Both => &self.pipelines.nearest_both,
+                })
             });
-            self.draw_objects(&view.stage, &mut pass, |sides| match sides {
-                Sides::Front => &self.pipelines.surface_front,
-                Sides::Both => &self.pipelines.surface_both,
+            self.draw_objects(&view.stage, &mut pass, |draw| {
+                Some(match draw.sides {
+                    Sides::Front => &self.pipelines.surface_front,
+                    Sides::Both => &self.pipelines.surface_both,
+                })
             });
         }
         view.stage.shadows_drawn = true;
     }
 
+    /// Draws the objects `pipeline` has one for.
     fn draw_objects<'a>(
         &'a self,
         stage: &Stage,
         pass: &mut wgpu::RenderPass,
-        pipeline: impl Fn(Sides) -> &'a wgpu::RenderPipeline,
+        pipeline: impl Fn(&Draw) -> Option<&'a wgpu::RenderPipeline>,
     ) {
         for draw in &stage.draws {
-            let Some(mesh) = self.meshes.get(&draw.mesh) else {
+            let (Some(pipeline), Some(mesh)) = (pipeline(draw), self.meshes.get(&draw.mesh)) else {
                 continue;
             };
-            pass.set_pipeline(pipeline(draw.sides));
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(1, &draw.textures, &[draw.uniform_offset]);
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);

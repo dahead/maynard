@@ -6070,10 +6070,11 @@ impl Window {
 
     /// maynard: paint a three-dimensional space as `camera` sees it into `bounds`, in order with
     /// the other primitives. Where the space has no object, what lies below stays visible. What is
-    /// painted on `sheets` until the frame ends is seen on their objects.
+    /// painted on `sheets` until the frame ends is seen on their objects. An application that shows
+    /// elements on objects uses [`crate::space::space_view`], which lays the sheets.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
-    pub(crate) fn paint_space(
+    pub fn paint_space(
         &mut self,
         bounds: Bounds<Pixels>,
         space: Arc<Space>,

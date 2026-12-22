@@ -54,7 +54,7 @@ impl FrameValues {
         let lighting = space.lighting();
         let aspect = size.width as f32 / size.height as f32;
         let half = camera.half_size(aspect);
-        let sun = lighting.sun().zip(space.extent());
+        let sun = lighting.sun().zip(space.shadow_extent());
         let (sun_view, sun_size) = sun.map_or((Mat4::IDENTITY, Vec3::ONE), |(sun, extent)| {
             sun.view_of(extent)
         });

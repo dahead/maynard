@@ -216,6 +216,7 @@ impl Loader<'_> {
             } else {
                 Sides::Front
             },
+            throws_shadow: true,
         })
     }
 
