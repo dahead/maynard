@@ -11,8 +11,8 @@ use bytemuck::{Pod, Zeroable};
 use gpui::{
     Bounds, DevicePixels, ScaledPixels, Size,
     space::{
-        Camera, Lighting, Mesh, MeshId, Object, PaintSpace, Sides, Space, Texels, Texture,
-        TextureId, TextureMap, Vertex,
+        Camera, LaidSheet, Lighting, Material, Mesh, MeshId, Object, PaintSpace, Picture, SheetId,
+        Sides, Space, Texels, Texture, TextureId, TextureMap, Vertex,
         glam::{Affine2, Mat3, Mat4, Vec2, Vec3, Vec4},
     },
 };
@@ -20,6 +20,7 @@ use gpui_util::collections::FxHashMap;
 use std::{
     mem::{offset_of, size_of},
     num::NonZeroU64,
+    rc::Rc,
     sync::Arc,
 };
 use wgpu::util::DeviceExt as _;
@@ -109,6 +110,7 @@ struct ObjectUniform {
     texture_offsets: Vec4,
     color: Vec4,
     surface: Vec4,
+    glow: Vec4,
 }
 
 impl From<&Object> for ObjectUniform {
@@ -126,7 +128,7 @@ impl From<&Object> for ObjectUniform {
             )
         };
         let offset = |placement: Affine2| -> Vec2 { placement.translation };
-        let picture = placement_of(material.picture.as_ref());
+        let picture = placement_of(material.picture.as_ref().and_then(Picture::texture));
         let relief = placement_of(material.relief.as_ref().map(|relief| &relief.map));
         let facing = Mat3::from(object.placement.matrix3).inverse().transpose();
         Self {
@@ -154,6 +156,10 @@ impl From<&Object> for ObjectUniform {
                 material.coat.map_or(0., |coat| coat.strength),
                 material.coat.map_or(0., |coat| coat.roughness),
             ),
+            glow: material.glow.to_vec3().extend(match material.picture {
+                Some(Picture::Sheet(_)) => 1.,
+                Some(Picture::Texture(_)) | None => 0.,
+            }),
         }
     }
 }
@@ -185,6 +191,13 @@ impl PictureSize {
 }
 
 impl PictureSize {
+    /// The size of a sheet's picture; there is none for one too large for the GPU.
+    fn of_sheet(sheet: &LaidSheet, max: u32) -> Option<Self> {
+        let resolution = sheet.resolution();
+        let (width, height) = (resolution.width.0 as u32, resolution.height.0 as u32);
+        (width.max(height) <= max).then_some(Self { width, height })
+    }
+
     fn half(self) -> Self {
         Self {
             width: self.width.div_ceil(2),
@@ -207,9 +220,31 @@ struct Draw {
     sides: Sides,
 }
 
+/// The elements on a sheet as a texture.
+struct SheetPicture {
+    size: PictureSize,
+    levels: Vec<wgpu::TextureView>,
+    whole: wgpu::TextureView,
+    /// The sheet as it was drawn, and which state of its scene that was.
+    drawn: Option<(Rc<LaidSheet>, u64)>,
+    /// Differs whenever the picture was drawn anew.
+    version: u64,
+}
+
+/// Whether the picture of a sheet shows what is painted on it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SheetState {
+    UpToDate,
+    Outdated,
+    /// It has more pixels than the GPU's textures can have, and stays black.
+    TooLarge,
+}
+
 /// What stays the same while only the camera moves.
 struct Stage {
     space: Arc<Space>,
+    /// The sheets that have a picture, and its size, as the textures of the draws refer to them.
+    sheets: Vec<(SheetId, PictureSize)>,
     draws: Vec<Draw>,
     shadow_map: wgpu::TextureView,
     shadows_drawn: bool,
@@ -234,6 +269,8 @@ struct View {
     placement: wgpu::Buffer,
     in_window: wgpu::BindGroup,
     drawn_camera: Option<Camera>,
+    /// The versions of the sheets' pictures that were drawn.
+    drawn_sheets: Vec<u64>,
 }
 
 struct Layouts {
@@ -259,6 +296,7 @@ struct Pipelines {
     surface_both: wgpu::RenderPipeline,
     smaller_color_level: wgpu::RenderPipeline,
     smaller_normal_level: wgpu::RenderPipeline,
+    sheet: wgpu::RenderPipeline,
     in_window: wgpu::RenderPipeline,
 }
 
@@ -283,9 +321,12 @@ pub(crate) struct SpaceRenderer {
     shadow_sampler: wgpu::Sampler,
     picture_sampler: wgpu::Sampler,
     plain_picture: wgpu::TextureView,
+    /// For a sheet without content.
+    black_picture: wgpu::TextureView,
     plain_relief: wgpu::TextureView,
     meshes: FxHashMap<MeshId, GpuMesh>,
     textures: FxHashMap<TextureId, wgpu::TextureView>,
+    sheets: FxHashMap<SheetId, SheetPicture>,
     /// The spaces of the last frame in the order they were painted. `None` stands for one without
     /// area.
     views: Vec<Option<View>>,
@@ -345,6 +386,7 @@ impl SpaceRenderer {
         let max_texture_size = device.limits().max_texture_dimension_2d;
         Self {
             plain_picture: plain("space_plain_picture", [255; 4]),
+            black_picture: plain("space_black_picture", [0, 0, 0, 255]),
             plain_relief: plain("space_plain_relief", [128, 128, 255, 255]),
             device,
             queue,
@@ -357,8 +399,93 @@ impl SpaceRenderer {
             picture_sampler,
             meshes: FxHashMap::default(),
             textures: FxHashMap::default(),
+            sheets: FxHashMap::default(),
             views: Vec::new(),
         }
+    }
+
+    /// Makes room for the picture of `sheet` and tells whether it has to be drawn. If so, the
+    /// caller draws the sheet's scene and hands the result to [`Self::take_sheet_picture`].
+    pub(crate) fn update_sheet(
+        &mut self,
+        sheet: &Rc<LaidSheet>,
+        tiles_changed: bool,
+    ) -> SheetState {
+        let id = sheet.sheet().id();
+        let Some(size) = PictureSize::of_sheet(sheet, self.max_texture_size) else {
+            log::error!("{sheet:?} has more pixels than the GPU's textures can have");
+            self.sheets.remove(&id);
+            return SheetState::TooLarge;
+        };
+        if self
+            .sheets
+            .get(&id)
+            .is_none_or(|picture| picture.size != size)
+        {
+            self.sheets
+                .insert(id, SheetPicture::new(&self.device, size));
+        }
+        let Some(picture) = self.sheets.get_mut(&id) else {
+            return SheetState::Outdated;
+        };
+        let Some((drawn, revision)) = &mut picture.drawn else {
+            return SheetState::Outdated;
+        };
+        if tiles_changed || drawn.revision() != Some(*revision) {
+            // The scene as it was drawn is gone, or shows other tiles now.
+            return SheetState::Outdated;
+        }
+        if !Rc::ptr_eq(drawn, sheet) {
+            let is_alike = sheet.scene().is_painted_like(&drawn.scene());
+            let Some(new_revision) = sheet.revision().filter(|_| is_alike) else {
+                return SheetState::Outdated;
+            };
+            (*drawn, *revision) = (Rc::clone(sheet), new_revision);
+        }
+        SheetState::UpToDate
+    }
+
+    /// Copies the elements of `sheet`, drawn into `target` like into a window, into its picture.
+    pub(crate) fn take_sheet_picture(&mut self, sheet: &Rc<LaidSheet>, target: &wgpu::TextureView) {
+        let Some(picture) = self.sheets.get_mut(&sheet.sheet().id()) else {
+            return;
+        };
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("space_sheet"),
+            });
+        let pipelines = std::iter::once(&self.pipelines.sheet)
+            .chain(std::iter::repeat(&self.pipelines.smaller_color_level));
+        let sources = std::iter::once(target).chain(&picture.levels);
+        for ((level, source), pipeline) in picture.levels.iter().zip(sources).zip(pipelines) {
+            copy_picture(
+                &self.device,
+                &self.layouts,
+                &self.picture_sampler,
+                &mut encoder,
+                pipeline,
+                source,
+                level,
+            );
+        }
+        self.queue.submit(std::iter::once(encoder.finish()));
+        picture.drawn = sheet
+            .revision()
+            .map(|revision| (Rc::clone(sheet), revision));
+        picture.version += 1;
+    }
+
+    /// The sheets of a space that have a picture, with its size and version.
+    fn sheet_pictures(
+        &self,
+        painted: &PaintSpace,
+    ) -> impl Iterator<Item = (SheetId, PictureSize, u64)> {
+        painted.sheets.iter().filter_map(|sheet| {
+            let id = sheet.sheet().id();
+            let picture = self.sheets.get(&id)?;
+            Some((id, picture.size, picture.version))
+        })
     }
 
     /// Draws the pictures of a frame's spaces, as far as they changed, and frees what no space of
@@ -382,6 +509,10 @@ impl SpaceRenderer {
         }
         self.views = views;
         self.free_unused();
+        self.sheets.retain(|id, _| {
+            let mut sheets = spaces.iter().flat_map(|painted| &painted.sheets);
+            sheets.any(|sheet| sheet.sheet().id() == *id)
+        });
     }
 
     /// Lays the picture of the frame's space at `index` into the window's main pass.
@@ -400,11 +531,15 @@ impl SpaceRenderer {
         size: PictureSize,
         encoder: &mut wgpu::CommandEncoder,
     ) -> View {
+        let (sheets, versions): (Vec<_>, Vec<_>) = self
+            .sheet_pictures(painted)
+            .map(|(id, size, version)| ((id, size), version))
+            .unzip();
         let mut view = match old {
             Some(mut view) => {
-                if !Arc::ptr_eq(&view.stage.space, &painted.space) {
+                if !Arc::ptr_eq(&view.stage.space, &painted.space) || view.stage.sheets != sheets {
                     let shadow_map = view.stage.shadow_map.clone();
-                    view.stage = self.stage(&painted.space, shadow_map, encoder);
+                    view.stage = self.stage(&painted.space, sheets, shadow_map, encoder);
                     view.drawn_camera = None;
                 }
                 if view.canvas.size != size {
@@ -430,22 +565,24 @@ impl SpaceRenderer {
                 let canvas = Canvas::new(&self.device, size);
                 let placement = self.uniform_buffer::<PlacementUniform>("space_placement");
                 View {
-                    stage: self.stage(&painted.space, shadow_map, encoder),
+                    stage: self.stage(&painted.space, sheets, shadow_map, encoder),
                     in_window: self.in_window_group(&canvas, &placement),
                     canvas,
                     frame: self.uniform_buffer::<FrameUniform>("space_frame"),
                     placement,
                     drawn_camera: None,
+                    drawn_sheets: Vec::new(),
                 }
             }
         };
-        if view.drawn_camera != Some(painted.camera) {
+        if view.drawn_camera != Some(painted.camera) || view.drawn_sheets != versions {
             let shadow_map_size = SHADOW_MAP_SIZE.min(self.max_texture_size);
             let frame = FrameUniform::new(&painted.space, painted.camera, size, shadow_map_size);
             self.queue
                 .write_buffer(&view.frame, 0, bytemuck::bytes_of(&frame));
             self.draw_picture(&mut view, encoder);
             view.drawn_camera = Some(painted.camera);
+            view.drawn_sheets = versions;
         }
         view
     }
@@ -453,6 +590,7 @@ impl SpaceRenderer {
     fn stage(
         &mut self,
         space: &Arc<Space>,
+        sheets: Vec<(SheetId, PictureSize)>,
         shadow_map: wgpu::TextureView,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Stage {
@@ -479,9 +617,8 @@ impl SpaceRenderer {
             .enumerate()
             .map(|(index, object)| {
                 let material = &object.material;
-                let picture = material.picture.as_ref().map(|map| &map.texture);
                 let relief = material.relief.as_ref().map(|relief| &relief.map.texture);
-                for texture in picture.into_iter().chain(relief) {
+                for texture in still_textures(material) {
                     self.upload_texture(texture, encoder);
                 }
                 self.upload_mesh(&object.mesh);
@@ -490,6 +627,18 @@ impl SpaceRenderer {
                         .and_then(|texture| self.textures.get(&texture.id()))
                         .unwrap_or(plain)
                         .clone()
+                };
+                let picture = match &material.picture {
+                    Some(Picture::Texture(map)) => {
+                        uploaded(Some(&map.texture), &self.plain_picture)
+                    }
+                    Some(Picture::Sheet(sheet)) => sheets
+                        .iter()
+                        .find(|(id, _)| *id == sheet.id())
+                        .and_then(|(id, _)| self.sheets.get(id))
+                        .map_or(&self.black_picture, |picture| &picture.whole)
+                        .clone(),
+                    None => self.plain_picture.clone(),
                 };
                 Draw {
                     mesh: object.mesh.id(),
@@ -507,21 +656,17 @@ impl SpaceRenderer {
                                     size: NonZeroU64::new(size_of::<ObjectUniform>() as u64),
                                 }),
                             ),
-                            (1, view_of(&uploaded(picture, &self.plain_picture))),
+                            (1, view_of(&picture)),
                             (2, view_of(&uploaded(relief, &self.plain_relief))),
                         ],
                     ),
-                    // Mirroring turns front into back, so both are drawn then.
-                    sides: if object.placement.matrix3.determinant() < 0. {
-                        Sides::Both
-                    } else {
-                        material.sides
-                    },
+                    sides: object.visible_sides(),
                 }
             })
             .collect();
         Stage {
             space: Arc::clone(space),
+            sheets,
             draws,
             shadow_map,
             shadows_drawn: false,
@@ -617,25 +762,15 @@ impl SpaceRenderer {
             })
         };
         for level in 1..levels {
-            let larger = bind_group(
+            copy_picture(
                 &self.device,
-                "space_larger_level",
-                &self.layouts.smaller_level,
-                &[
-                    (0, view_of(&level_view(level - 1))),
-                    (1, wgpu::BindingResource::Sampler(&self.picture_sampler)),
-                ],
-            );
-            let mut pass = color_pass(
+                &self.layouts,
+                &self.picture_sampler,
                 encoder,
-                "space_smaller_level",
+                pipeline,
+                &level_view(level - 1),
                 &level_view(level),
-                None,
-                None,
             );
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &larger, &[]);
-            pass.draw(0..3, 0..1);
         }
         self.textures
             .insert(texture.id(), uploaded.create_view(&Default::default()));
@@ -796,12 +931,44 @@ impl SpaceRenderer {
         self.meshes
             .retain(|id, _| objects().any(|object| object.mesh.id() == *id));
         self.textures.retain(|id, _| {
-            objects().any(|object| {
-                let relief = object.material.relief.as_ref().map(|relief| &relief.map);
-                let maps = object.material.picture.iter().chain(relief);
-                maps.into_iter().any(|map| map.texture.id() == *id)
-            })
+            objects()
+                .any(|object| still_textures(&object.material).any(|texture| texture.id() == *id))
         });
+    }
+}
+
+impl SheetPicture {
+    fn new(device: &wgpu::Device, size: PictureSize) -> Self {
+        let level_count = size.width.max(size.height).ilog2() + 1;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("space_sheet"),
+            size: wgpu::Extent3d {
+                width: size.width,
+                height: size.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: level_count,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let level = |base_mip_level| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        };
+        Self {
+            size,
+            levels: (0..level_count).map(level).collect(),
+            whole: texture.create_view(&Default::default()),
+            drawn: None,
+            version: 0,
+        }
     }
 }
 
@@ -1129,6 +1296,14 @@ impl Pipelines {
                 "space_smaller_normal_level",
                 wgpu::TextureFormat::Rgba8Unorm,
             ),
+            sheet: whole_picture(
+                "space_sheet",
+                &picture,
+                "vs_smaller_level",
+                "fs_sheet",
+                &layouts.smaller_level,
+                wgpu::TextureFormat::Rgba8UnormSrgb,
+            ),
             in_window: PipelineSpec {
                 label: "space_in_window",
                 module: &picture,
@@ -1178,6 +1353,38 @@ fn target(
             texture_binding_view_dimension: None,
         })
         .create_view(&Default::default())
+}
+
+/// The textures of a material that stay the same.
+fn still_textures(material: &Material) -> impl Iterator<Item = &Texture> {
+    let picture = material.picture.as_ref().and_then(Picture::texture);
+    let relief = material.relief.as_ref().map(|relief| &relief.map);
+    picture.into_iter().chain(relief).map(|map| &map.texture)
+}
+
+/// Fills `target` with `source` through one of the pipelines that take only a picture.
+fn copy_picture(
+    device: &wgpu::Device,
+    layouts: &Layouts,
+    sampler: &wgpu::Sampler,
+    encoder: &mut wgpu::CommandEncoder,
+    pipeline: &wgpu::RenderPipeline,
+    source: &wgpu::TextureView,
+    target: &wgpu::TextureView,
+) {
+    let source = bind_group(
+        device,
+        "space_copied_picture",
+        &layouts.smaller_level,
+        &[
+            (0, view_of(source)),
+            (1, wgpu::BindingResource::Sampler(sampler)),
+        ],
+    );
+    let mut pass = color_pass(encoder, "space_copied_picture", target, None, None);
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, &source, &[]);
+    pass.draw(0..3, 0..1);
 }
 
 fn view_of(view: &wgpu::TextureView) -> wgpu::BindingResource<'_> {

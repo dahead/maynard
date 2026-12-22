@@ -46,6 +46,8 @@ struct Object {
     color: vec4<f32>,
     // Roughness, metalness, strength and roughness of the coat.
     surface: vec4<f32>,
+    // w: 1 if the picture ends at the texture coordinates 0 and 1 instead of repeating.
+    glow: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -363,8 +365,11 @@ fn on_screen(light: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_surface(in: Corner, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let picture_uv = on_texture(in.uv, object.picture_axes, object.texture_offsets.xy);
+    // Half a pixel within, so that nothing of the opposite edge is mixed in.
+    let picture_edge = 0.5 / vec2<f32>(textureDimensions(picture_map));
     let picture = textureSample(picture_map, surface_sampler,
-        on_texture(in.uv, object.picture_axes, object.texture_offsets.xy));
+        select(picture_uv, clamp(picture_uv, picture_edge, 1.0 - picture_edge), object.glow.w > 0.5));
     let relief_uv = on_texture(in.uv, object.relief_axes, object.texture_offsets.zw);
     let relief = textureSample(relief_map, surface_sampler, relief_uv).xyz * 2.0 - 1.0;
     let place_x = dpdx(in.place);
@@ -429,6 +434,7 @@ fn fs_surface(in: Corner, @builtin(front_facing) front: bool) -> @location(0) ve
         color += light * (matte * n_l + mirrored_share(f0, halfway_cosine) * highlight(facing, to_eye, frame.sun.xyz, roughness));
         coat_light += light * mirrored_share(vec3<f32>(0.04), halfway_cosine) * highlight(base_facing, to_eye, frame.sun.xyz, coat_roughness);
     }
+    color += picture.rgb * object.glow.rgb;
     color = color * (1.0 - coat * coat_part) + coat * coat_light;
 
     // Less than one step of brightness of noise hides bands in soft gradients.

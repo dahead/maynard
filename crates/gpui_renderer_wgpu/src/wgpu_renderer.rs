@@ -1,5 +1,5 @@
 use crate::shaders::{ShaderModules, Variant};
-use crate::space_renderer::{MainPass, SpaceRenderer};
+use crate::space_renderer::{MainPass, SheetState, SpaceRenderer};
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -13,6 +13,7 @@ use log::warn;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use smallvec::SmallVec;
 use std::cell::RefCell;
+use std::mem;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::Rc;
@@ -77,6 +78,13 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 struct DepthTexture {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
+}
+
+/// maynard: stands in for the window while the elements on a sheet are drawn.
+struct SheetTarget {
+    size: Size<DevicePixels>,
+    view: wgpu::TextureView,
+    depth_texture: Option<DepthTexture>,
 }
 
 #[repr(C)]
@@ -231,6 +239,8 @@ struct WgpuRendererCore {
     depth_texture: Option<DepthTexture>,
     /// maynard: made when a frame first has a space, so windows without one pay nothing.
     space_renderer: Option<SpaceRenderer>,
+    /// maynard: what the sheets of spaces are drawn into, one after the other.
+    sheet_target: Option<SheetTarget>,
     /// Read by the headless renderer to create its render target.
     #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
     target_format: wgpu::TextureFormat,
@@ -1364,6 +1374,7 @@ impl WgpuRendererCore {
             adapter_info: context.adapter.get_info(),
             depth_texture: None,
             space_renderer: None,
+            sheet_target: None,
             #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
             target_format,
             max_texture_size,
@@ -1388,6 +1399,7 @@ impl WgpuRendererCore {
             self.uses_texture_instance_data,
         );
         self.space_renderer = None;
+        self.sheet_target = None;
     }
 
     fn resources_mut(&mut self) -> &mut WgpuResources {
@@ -1413,7 +1425,7 @@ impl WgpuRendererCore {
             self.max_texture_size
         );
 
-        self.atlas.before_frame();
+        let tiles_changed = self.atlas.before_frame();
 
         let gamma_params = GammaParams {
             gamma_ratios: self.rendering_params.gamma_ratios,
@@ -1428,7 +1440,8 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&gamma_params),
         );
 
-        self.record_frame(scene, target_view, size, clear_color, queries)
+        self.draw_sheets(scene, tiles_changed)
+            .and_then(|()| self.record_frame(scene, target_view, size, clear_color, queries))
             .inspect_err(|_| {
                 // Queue writes are staged before encoding; flush them even if the frame fails.
                 self.resources.queue.submit(std::iter::empty());
@@ -1645,6 +1658,81 @@ impl WgpuRendererCore {
         Ok(())
     }
 
+    /// maynard: draws the elements on the sheets of the frame's spaces, as far as they changed.
+    /// Each is a frame of its own, submitted before the window's writes its data into the same
+    /// buffers.
+    fn draw_sheets(&mut self, scene: &Scene, tiles_changed: bool) -> Result<()> {
+        if scene.spaces.iter().all(|space| space.sheets.is_empty()) {
+            return Ok(());
+        }
+        // Taken out, so that a sheet's frame does not take the window's spaces for unused.
+        let mut space_renderer = self
+            .space_renderer
+            .take()
+            .unwrap_or_else(|| self.new_space_renderer());
+        let result = scene
+            .spaces
+            .iter()
+            .flat_map(|space| &space.sheets)
+            .filter(|sheet| {
+                space_renderer.update_sheet(sheet, tiles_changed) == SheetState::Outdated
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .try_for_each(|sheet| {
+                let size = sheet.resolution();
+                let mut target = self
+                    .sheet_target
+                    .take()
+                    .filter(|target| target.size == size)
+                    .unwrap_or_else(|| self.new_sheet_target(size));
+                mem::swap(&mut self.depth_texture, &mut target.depth_texture);
+                let recorded =
+                    self.record_frame(&sheet.scene(), &target.view, size, wgpu::Color::BLACK, None);
+                mem::swap(&mut self.depth_texture, &mut target.depth_texture);
+                if recorded.is_ok() {
+                    space_renderer.take_sheet_picture(sheet, &target.view);
+                }
+                self.sheet_target = Some(target);
+                recorded
+            });
+        self.space_renderer = Some(space_renderer);
+        result
+    }
+
+    fn new_sheet_target(&self, size: Size<DevicePixels>) -> SheetTarget {
+        let resources = self.resources();
+        let texture = resources.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sheet_target"),
+            size: wgpu::Extent3d {
+                width: size.width.0 as u32,
+                height: size.height.0 as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: resources.pipelines.main_pass.color_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        SheetTarget {
+            size,
+            view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            depth_texture: None,
+        }
+    }
+
+    fn new_space_renderer(&self) -> SpaceRenderer {
+        let resources = self.resources();
+        SpaceRenderer::new(
+            Arc::clone(&resources.device),
+            Arc::clone(&resources.queue),
+            resources.pipelines.main_pass,
+        )
+    }
+
     /// maynard: draws the pictures of the frame's spaces, which the main pass lays into the window.
     fn draw_spaces(
         &mut self,
@@ -1655,16 +1743,12 @@ impl WgpuRendererCore {
         if scene.spaces.is_empty() && self.space_renderer.is_none() {
             return;
         }
-        let resources = &self.resources;
-        self.space_renderer
-            .get_or_insert_with(|| {
-                SpaceRenderer::new(
-                    Arc::clone(&resources.device),
-                    Arc::clone(&resources.queue),
-                    resources.pipelines.main_pass,
-                )
-            })
-            .draw_pictures(&scene.spaces, size, encoder);
+        let mut space_renderer = self
+            .space_renderer
+            .take()
+            .unwrap_or_else(|| self.new_space_renderer());
+        space_renderer.draw_pictures(&scene.spaces, size, encoder);
+        self.space_renderer = Some(space_renderer);
     }
 
     fn ensure_depth_texture(&mut self, size: Size<DevicePixels>) {

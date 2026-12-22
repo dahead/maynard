@@ -2320,7 +2320,10 @@ dependencies = [
  "env_logger",
  "gltf",
  "gpui",
+ "gpui_focus",
  "gpui_platform",
+ "gpui_scroll_area",
+ "gpui_text_input",
  "image",
  "thiserror 2.0.21",
 ]

@@ -25,8 +25,14 @@ home network only), `gpui` (upstream GPUI) and `upstream` (Zed itself).
 - 3D spaces exist only in the fork: `gpui::space` describes meshes, materials, light and camera
   without platform code, `Window::paint_space` paints one, and `space_renderer.rs` with `space.wgsl`
   in `gpui_renderer_wgpu` draws it (shadows, ambient occlusion, physically based materials). The
-  Direct3D and Metal renderers skip spaces so far. The 3D code knows nothing about what an
-  application shows with it. To judge look and speed:
+  Direct3D and Metal renderers skip spaces so far. Elements can lie on an object: a `Sheet` is the
+  picture of its material and `SpaceView::sheet` gives it its content, which belongs to the window
+  like all elements (focus, keys, text input, popups, tooltips). `LaidSheet` turns mouse positions
+  into positions on the sheet by a ray into the space, so what stands in front covers it; each
+  sheet has a `Scene` of its own that the renderer draws into a texture when it changed. While a
+  sheet's elements are drawn or handle an event, `Window::mouse_position` and `viewport_size` are
+  the sheet's, and cached views on a sheet are always drawn anew. The 3D code knows nothing about what an
+  application shows with it. To judge look, speed and use:
   `cargo run --release -p gpui_gltf --example office`.
 - Fork commits are one sentence that names the crate and describes the observable behavior, e.g.
   "gpui_text_input's field keeps a left press to itself, so …".

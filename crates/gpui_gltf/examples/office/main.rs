@@ -1,23 +1,28 @@
-//! A desk, a cork board and a cup in a room, to judge how GPUI's spaces look and how fast they are.
+//! A desk, a cork board and a cup in a room, to judge how GPUI's spaces look and how fast they are,
+//! and a monitor and a note with elements on them, to judge how these can be used.
 //!
 //! The mouse turns the head a little, the wheel walks forward and back, the left and right arrow
 //! keys change the time of day, and the space bar draws every frame anew and shows how many there
 //! are per second.
 
-use std::{sync::Arc, time::Instant};
+mod elements;
+
+use std::{error::Error, sync::Arc, time::Instant};
 
 use gpui::{
-    App, Bounds, Context, FocusHandle, KeyDownEvent, MouseMoveEvent, ScrollEvent, Window,
+    App, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseMoveEvent, ScrollEvent, Window,
     WindowBounds, WindowOptions, div,
     prelude::*,
     px, rgb, size,
     space::{
-        Camera, Lighting, LinearRgb, Material, Mesh, Object, Panel, Space, Sun, Surroundings,
-        Vertex,
+        Camera, Lighting, LinearRgb, Material, Mesh, MeshError, Object, Panel, Picture, Sheet,
+        Space, Sun, Surroundings, Vertex,
         glam::{Affine3A, Vec2, Vec3},
         space_view,
     },
 };
+
+use elements::{Note, Screen};
 
 /// The room's walls in meters; the cork board hangs on the wall at z = 0.
 const LEFT: f32 = -2.5;
@@ -31,6 +36,10 @@ const WINDOW_TO: Vec2 = Vec2::new(1.85, 2.2);
 const WINDOW_BAR: f32 = 0.055;
 /// Where the cup stands on the desk.
 const CUP: Vec3 = Vec3::new(-0.13, 0.74, 0.4);
+/// Where the monitor's foot stands on the desk.
+const MONITOR: Vec3 = Vec3::new(0.42, 0.74, 0.3);
+/// The middle of the note on the board.
+const NOTE: Vec3 = Vec3::new(-0.3, 1.32, 0.05);
 
 /// A time between sunrise and sunset, in hours.
 #[derive(Clone, Copy, PartialEq)]
@@ -165,6 +174,54 @@ fn room() -> Vec<Object> {
     .collect()
 }
 
+/// The monitor around the origin of its foot, facing z.
+fn monitor(sheet: Sheet) -> Result<Vec<Object>, MeshError> {
+    const WIDTH: f32 = 0.56;
+    const RIM: f32 = 0.012;
+    let height = WIDTH * (sheet.size().height / sheet.size().width);
+    let middle = 0.12 + RIM + height / 2.;
+    let plastic = Material {
+        roughness: 0.45,
+        ..Material::matte(LinearRgb::new(0.03, 0.03, 0.032))
+    };
+    let part = |from: [f32; 3], to: [f32; 3]| Object {
+        mesh: cuboid(from.into(), to.into()),
+        material: plastic.clone(),
+        placement: Affine3A::IDENTITY,
+    };
+    let (side, half) = (WIDTH / 2. + RIM, height / 2. + RIM);
+    Ok(vec![
+        part([-0.13, 0., -0.09], [0.13, 0.012, 0.09]),
+        part([-0.025, 0.01, -0.05], [0.025, middle, -0.03]),
+        part([-side, middle - half, -0.03], [side, middle + half, 0.]),
+        Object {
+            mesh: Mesh::rectangle(WIDTH, height)?,
+            material: Material {
+                picture: Some(Picture::Sheet(sheet)),
+                glow: LinearRgb::WHITE,
+                roughness: 0.35,
+                ..Material::matte(LinearRgb::BLACK)
+            },
+            placement: Affine3A::from_translation(Vec3::new(0., middle, 0.001)),
+        },
+    ])
+}
+
+fn note(sheet: Sheet) -> Result<Object, MeshError> {
+    const WIDTH: f32 = 0.2;
+    Ok(Object {
+        mesh: Mesh::rectangle(WIDTH, WIDTH * (sheet.size().height / sheet.size().width))?,
+        material: Material {
+            picture: Some(Picture::Sheet(sheet)),
+            roughness: 0.9,
+            ..Material::matte(LinearRgb::WHITE)
+        },
+        placement: Affine3A::from_translation(NOTE)
+            * Affine3A::from_rotation_z(0.05)
+            * Affine3A::from_rotation_x(-0.04),
+    })
+}
+
 fn objects() -> Result<Vec<Object>, gpui_gltf::LoadError> {
     let mut objects = room();
     objects.extend(gpui_gltf::load(include_bytes!("desk.glb"))?);
@@ -199,10 +256,10 @@ impl Viewer {
 
     fn camera(self) -> Option<Camera> {
         let far = Vec3::new(0.05, 1.42, 2.45);
-        let near = Vec3::new(0.02, 1.12, 1.15);
+        let near = Vec3::new(0.12, 1.16, 1.3);
         let eye = far.lerp(near, self.walked)
             + Vec3::new(self.head.x * 0.16, self.head.y * 0.08, 0.) * (1. - 0.5 * self.walked);
-        let target = Vec3::new(0.05, 1.2, 0.).lerp(Vec3::new(-0.05, 0.86, 0.2), self.walked)
+        let target = Vec3::new(0.05, 1.2, 0.).lerp(Vec3::new(0.1, 1.05, 0.1), self.walked)
             + Vec3::new(self.head.x * 0.4, self.head.y * 0.22, 0.);
         Camera::new(eye, target, 45_f32.to_radians())
     }
@@ -244,10 +301,18 @@ struct Office {
     last_frame: Option<Instant>,
     counter: Option<FrameCounter>,
     focus: FocusHandle,
+    screen: (Sheet, Entity<Screen>),
+    note: (Sheet, Entity<Note>),
 }
 
 impl Office {
-    fn new(objects: Vec<Object>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        objects: Vec<Object>,
+        screen: Sheet,
+        note: Sheet,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let time = TimeOfDay(11.);
         let viewer = Viewer {
             head: Vec2::ZERO,
@@ -264,6 +329,8 @@ impl Office {
             last_frame: None,
             counter: None,
             focus,
+            screen: (screen, cx.new(|cx| Screen::new(window, cx))),
+            note: (note, cx.new(|cx| Note::new(window, cx))),
         }
     }
 
@@ -314,10 +381,14 @@ impl Office {
 impl Render for Office {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.move_viewer(window);
-        let picture = self
-            .viewer
-            .camera()
-            .map(|camera| space_view(self.space.clone(), camera).size_full());
+        let picture = self.viewer.camera().map(|camera| {
+            let (screen, screen_content) = &self.screen;
+            let (note, note_content) = &self.note;
+            space_view(self.space.clone(), camera)
+                .size_full()
+                .sheet(*screen, screen_content.clone())
+                .sheet(*note, note_content.clone())
+        });
         let speed = self.counter.as_ref().map(|counter| {
             div()
                 .absolute()
@@ -352,17 +423,23 @@ impl Render for Office {
     }
 }
 
-fn main() -> Result<(), gpui_gltf::LoadError> {
+fn main() -> Result<(), Box<dyn Error>> {
     env_logger::init();
-    let objects = objects()?;
+    let screen = Sheet::new(Screen::SIZE)?;
+    let paper = Sheet::new(Note::SIZE)?;
+    let mut objects = objects()?;
+    let on_desk = Affine3A::from_translation(MONITOR) * Affine3A::from_rotation_y(-0.35);
+    objects.extend(monitor(screen)?.iter().map(|part| part.moved(on_desk)));
+    objects.push(note(paper)?);
     gpui_platform::application().run(move |cx: &mut App| {
+        gpui_focus::init(cx);
         let bounds = Bounds::centered(None, size(px(1600.), px(1000.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             ..Default::default()
         };
-        cx.open_window(options, |window, cx| {
-            cx.new(|cx| Office::new(objects, window, cx))
+        cx.open_window(options, move |window, cx| {
+            cx.new(|cx| Office::new(objects, screen, paper, window, cx))
         })
         .detach_and_log_err(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();

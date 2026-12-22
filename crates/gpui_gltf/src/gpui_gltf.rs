@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use gltf::image::Source;
 use gpui::space::{
-    Coat, LinearRgb, Material, Mesh, MeshError, Object, Relief, Sides, Texels, Texture,
+    Coat, LinearRgb, Material, Mesh, MeshError, Object, Picture, Relief, Sides, Texels, Texture,
     TextureError, TextureMap, Vertex,
     glam::{Affine2, Affine3A, Mat4, Vec2, Vec3},
 };
@@ -174,6 +174,7 @@ impl Loader<'_> {
                     info.texture_transform(),
                     Texels::Colors,
                 )
+                .map(Picture::Texture)
             })
             .transpose()?;
         let relief = material
@@ -205,6 +206,7 @@ impl Loader<'_> {
         Ok(Material {
             color: LinearRgb::new(red, green, blue),
             picture,
+            glow: LinearRgb::BLACK,
             relief,
             metalness: surface.metallic_factor(),
             roughness: surface.roughness_factor(),

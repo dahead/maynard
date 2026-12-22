@@ -7,6 +7,13 @@
 //! built from the same meshes and textures, which stay on the GPU. So the renderer draws a space
 //! again only when the space, the camera or the size differs from the last frame, and draws its
 //! shadows again only when the space differs.
+//!
+//! Elements can lie on objects too: a [`Sheet`] is the picture of an object's material, and
+//! [`SpaceView::sheet`] gives it its content. The elements belong to the window like all others,
+//! with focus, key bindings and text input; only mouse positions are turned into places on the sheet.
+
+mod laid_sheet;
+mod space_view;
 
 use std::sync::{
     Arc,
@@ -16,18 +23,13 @@ use std::sync::{
 use glam::{Affine2, Affine3A, Mat4, Vec2, Vec3, Vec4};
 use thiserror::Error;
 
-use crate::{Bounds, Canvas, ContentMask, DrawOrder, ScaledPixels, canvas};
+use crate::{Bounds, ContentMask, DrawOrder, Pixels, ScaledPixels, Size};
+use std::rc::Rc;
 
 pub use glam;
-
-/// An element that shows `space` as seen by `camera`, filling its bounds. Where no object is, what
-/// lies behind the element stays visible.
-pub fn space_view(space: Arc<Space>, camera: Camera) -> Canvas<()> {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| window.paint_space(bounds, space, camera),
-    )
-}
+pub use laid_sheet::LaidSheet;
+pub(crate) use laid_sheet::{SheetInput, Sight};
+pub use space_view::{SpaceView, space_view};
 
 /// A color or an amount of light as linear red, green and blue. Light may exceed 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -159,6 +161,30 @@ impl Mesh {
     pub fn indices(&self) -> &[u32] {
         &self.0.indices
     }
+
+    /// A flat rectangle around the origin that faces z, with the texture coordinates from 0 to 1.
+    pub fn rectangle(width: f32, height: f32) -> Result<Self, MeshError> {
+        let corner = |u: f32, v: f32| Vertex {
+            position: [(u - 0.5) * width, (0.5 - v) * height, 0.],
+            normal: [0., 0., 1.],
+            uv: [u, v],
+        };
+        Self::new(
+            vec![
+                corner(0., 1.),
+                corner(1., 1.),
+                corner(1., 0.),
+                corner(0., 0.),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        )
+    }
+
+    fn triangles(&self) -> impl Iterator<Item = [&Vertex; 3]> {
+        self.indices()
+            .chunks_exact(3)
+            .map(|corners| [0, 1, 2].map(|corner| &self.vertices()[corners[corner] as usize]))
+    }
 }
 
 /// The smallest box along the axes that holds some points.
@@ -247,10 +273,10 @@ pub struct TextureError {
 
 /// A picture laid on objects. Cloning shares it.
 #[derive(Clone, Debug)]
-pub struct Texture(Arc<Picture>);
+pub struct Texture(Arc<Raster>);
 
 #[derive(Debug)]
-struct Picture {
+struct Raster {
     id: TextureId,
     texels: Texels,
     width: u32,
@@ -274,7 +300,7 @@ impl Texture {
                 bytes: rgba.len(),
             });
         }
-        Ok(Self(Arc::new(Picture {
+        Ok(Self(Arc::new(Raster {
             id: TextureId(next_id()),
             texels,
             width,
@@ -318,6 +344,78 @@ pub struct TextureMap {
     pub placement: Affine2,
 }
 
+/// Identifies a sheet for as long as the program runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SheetId(u64);
+
+/// A sheet was to have no area.
+#[derive(Clone, Copy, Debug, Error, PartialEq)]
+#[error("a sheet of {0:?} has no area")]
+pub struct EmptySheet(Size<Pixels>);
+
+/// Elements laid on an object, such as a monitor's screen or a written note. As the picture of a
+/// material it fills the texture coordinates from 0 to 1, starting at its upper left corner.
+/// [`SpaceView::sheet`] gives it its content; without one it is black.
+///
+/// It is meant for flat surfaces, and for one object of a space.
+#[derive(Clone, Copy, Debug)]
+pub struct Sheet {
+    id: SheetId,
+    size: Size<Pixels>,
+}
+
+impl Sheet {
+    /// A sheet whose elements are laid out in `size`. The size also decides how sharp it is when
+    /// seen from nearby; how large it is in the space depends only on the object.
+    pub fn new(size: Size<Pixels>) -> Result<Self, EmptySheet> {
+        let has_area = |length: Pixels| length > Pixels::ZERO && f32::from(length).is_finite();
+        if !has_area(size.width) || !has_area(size.height) {
+            return Err(EmptySheet(size));
+        }
+        Ok(Self {
+            id: SheetId(next_id()),
+            size,
+        })
+    }
+
+    /// The sheet's identity, which its copies share.
+    pub fn id(self) -> SheetId {
+        self.id
+    }
+
+    /// The size its elements are laid out in.
+    pub fn size(self) -> Size<Pixels> {
+        self.size
+    }
+}
+
+/// What is to be seen on a surface.
+#[derive(Clone, Debug)]
+pub enum Picture {
+    /// A picture that stays the same.
+    Texture(TextureMap),
+    /// Elements of the user interface.
+    Sheet(Sheet),
+}
+
+impl Picture {
+    /// The sheet, if elements are to be seen.
+    pub fn sheet(&self) -> Option<Sheet> {
+        match self {
+            Self::Texture(_) => None,
+            Self::Sheet(sheet) => Some(*sheet),
+        }
+    }
+
+    /// The texture and how it lies, if the picture stays the same.
+    pub fn texture(&self) -> Option<&TextureMap> {
+        match self {
+            Self::Texture(map) => Some(map),
+            Self::Sheet(_) => None,
+        }
+    }
+}
+
 /// Small bumps of a surface, given as the directions it faces.
 #[derive(Clone, Debug)]
 pub struct Relief {
@@ -351,7 +449,10 @@ pub struct Material {
     /// The color, multiplied with the picture if there is one.
     pub color: LinearRgb,
     /// A picture on the surface.
-    pub picture: Option<TextureMap>,
+    pub picture: Option<Picture>,
+    /// The light the surface gives off by itself, multiplied with the picture if there is one, as
+    /// a screen does. It does not light other objects; a [`Panel`] does.
+    pub glow: LinearRgb,
     /// Bumps too small for the mesh.
     pub relief: Option<Relief>,
     /// 0 for wood, paper, glaze and the like, 1 for bare metal.
@@ -370,6 +471,7 @@ impl Material {
         Self {
             color,
             picture: None,
+            glow: LinearRgb::BLACK,
             relief: None,
             metalness: 0.,
             roughness: 1.,
@@ -398,6 +500,173 @@ impl Object {
             ..self.clone()
         }
     }
+
+    /// Which sides are visible where the object is: mirroring it turns front into back.
+    pub fn visible_sides(&self) -> Sides {
+        if self.placement.matrix3.determinant() < 0. {
+            Sides::Both
+        } else {
+            self.material.sides
+        }
+    }
+
+    fn sheet(&self) -> Option<Sheet> {
+        self.material.picture.as_ref().and_then(Picture::sheet)
+    }
+
+    /// The distance to where `ray` first meets the object, and the texture coordinates there.
+    fn meet(&self, ray: Ray) -> Option<(f32, Vec2)> {
+        if self.placement.matrix3.determinant() == 0. {
+            return None;
+        }
+        // Distances stay the same, since the ray's direction is scaled along.
+        let ray = ray.moved(self.placement.inverse());
+        if !ray.meets(self.mesh.0.extent) {
+            return None;
+        }
+        let sides = self.visible_sides();
+        self.mesh
+            .triangles()
+            .filter_map(|triangle| {
+                let corners = triangle.map(|vertex| Vec3::from(vertex.position));
+                let (distance, shares) = ray.meet_triangle(corners, sides)?;
+                let [a, b, c] = triangle.map(|vertex| Vec2::from(vertex.uv));
+                Some((distance, a + (b - a) * shares.x + (c - a) * shares.y))
+            })
+            .min_by(|(one, _), (other, _)| one.total_cmp(other))
+    }
+}
+
+/// Where a flat picture lies in a space.
+#[derive(Clone, Copy, Debug)]
+struct Face {
+    /// The picture's upper left corner.
+    corner: Vec3,
+    /// Its upper edge, from left to right.
+    across: Vec3,
+    /// Its left edge, from top to bottom.
+    down: Vec3,
+}
+
+impl Face {
+    /// Takes the place of the picture from the object's largest triangle on its texture. There is
+    /// none if the texture coordinates have no area or the object is squeezed flat.
+    fn of(object: &Object) -> Option<Self> {
+        let area = |[a, b, c]: [&Vertex; 3]| {
+            (Vec2::from(b.uv) - Vec2::from(a.uv)).perp_dot(Vec2::from(c.uv) - Vec2::from(a.uv))
+        };
+        let [a, b, c] = object
+            .mesh
+            .triangles()
+            .max_by(|one, other| area(*one).abs().total_cmp(&area(*other).abs()))?;
+        let doubled_area = area([a, b, c]);
+        if doubled_area.abs() < 1e-12 {
+            return None;
+        }
+        let place = |vertex: &Vertex| object.placement.transform_point3(vertex.position.into());
+        let (to_b, to_c) = (place(b) - place(a), place(c) - place(a));
+        let (uv_b, uv_c) = (
+            Vec2::from(b.uv) - Vec2::from(a.uv),
+            Vec2::from(c.uv) - Vec2::from(a.uv),
+        );
+        let across = (to_b * uv_c.y - to_c * uv_b.y) / doubled_area;
+        let down = (to_c * uv_b.x - to_b * uv_c.x) / doubled_area;
+        let has_area = across.cross(down).length_squared() > 0.;
+        has_area.then(|| Self {
+            corner: place(a) - across * a.uv[0] - down * a.uv[1],
+            across,
+            down,
+        })
+    }
+
+    /// The place of a point of the picture.
+    fn place(self, uv: Vec2) -> Vec3 {
+        self.corner + self.across * uv.x + self.down * uv.y
+    }
+
+    /// The point where `ray` meets the picture's plane, also beyond the picture's edges.
+    fn meet(self, ray: Ray) -> Vec2 {
+        // Far enough beyond any edge, and still exact as a position in pixels.
+        const FAR: f32 = 100.;
+        let normal = self.across.cross(self.down);
+        let towards = ray.direction.dot(normal);
+        let distance = (self.corner - ray.origin).dot(normal) / towards;
+        let far = Vec2::splat(FAR);
+        let on_plane = |offset: Vec3| {
+            let scale = normal.length_squared();
+            Vec2::new(
+                offset.cross(self.down).dot(normal) / scale,
+                self.across.cross(offset).dot(normal) / scale,
+            )
+        };
+        if distance > 0. && distance.is_finite() {
+            on_plane(ray.origin + ray.direction * distance - self.corner).clamp(-far, far)
+        } else {
+            // The ray runs along the plane or away from it: what counts is only in which direction.
+            on_plane(ray.direction).normalize_or_zero() * FAR
+        }
+    }
+}
+
+/// A straight line from a place into a direction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ray {
+    /// Where it starts.
+    pub origin: Vec3,
+    /// Where it goes; distances along it are multiples of its length.
+    pub direction: Vec3,
+}
+
+impl Ray {
+    fn moved(self, movement: Affine3A) -> Self {
+        Self {
+            origin: movement.transform_point3(self.origin),
+            direction: movement.transform_vector3(self.direction),
+        }
+    }
+
+    fn meets(self, extent: Extent) -> bool {
+        let to_min = (extent.min - self.origin) / self.direction;
+        let to_max = (extent.max - self.origin) / self.direction;
+        // `min` and `max` drop the NaN of a ray that runs inside one of the box's sides.
+        let nearest = to_min.min(to_max).max_element().max(0.);
+        let farthest = to_min.max(to_max).min_element();
+        nearest <= farthest || farthest.is_nan() || nearest.is_nan()
+    }
+
+    /// The distance to a triangle and the shares of its second and third corner in the place met.
+    fn meet_triangle(self, corners: [Vec3; 3], sides: Sides) -> Option<(f32, Vec2)> {
+        let [a, b, c] = corners;
+        let (to_b, to_c) = (b - a, c - a);
+        let across = self.direction.cross(to_c);
+        // Positive if the ray comes from the front.
+        let volume = to_b.dot(across);
+        let visible = match sides {
+            Sides::Front => volume > 0.,
+            Sides::Both => volume != 0.,
+        };
+        if !visible {
+            return None;
+        }
+        let from_a = self.origin - a;
+        let share_b = from_a.dot(across) / volume;
+        let turned = from_a.cross(to_b);
+        let share_c = self.direction.dot(turned) / volume;
+        let distance = to_c.dot(turned) / volume;
+        (share_b >= 0. && share_c >= 0. && share_b + share_c <= 1. && distance > 0.)
+            .then_some((distance, Vec2::new(share_b, share_c)))
+    }
+}
+
+/// The nearest thing a [`Ray`] meets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    /// Which of [`Space::objects`] it is.
+    pub object: usize,
+    /// The distance, as a multiple of the length of the ray's direction.
+    pub distance: f32,
+    /// The mesh's texture coordinates there.
+    pub uv: Vec2,
 }
 
 /// Parallel light from far away that throws shadows.
@@ -575,6 +844,22 @@ impl Space {
         &self.lighting
     }
 
+    /// The nearest visible surface `ray` meets.
+    pub fn hit(&self, ray: Ray) -> Option<Hit> {
+        self.objects
+            .iter()
+            .enumerate()
+            .filter_map(|(object, shape)| {
+                let (distance, uv) = shape.meet(ray)?;
+                Some(Hit {
+                    object,
+                    distance,
+                    uv,
+                })
+            })
+            .min_by(|one, other| one.distance.total_cmp(&other.distance))
+    }
+
     /// The box around all objects; there is none in an empty space.
     pub fn extent(&self) -> Option<Extent> {
         self.objects
@@ -644,6 +929,24 @@ impl Camera {
         Vec2::new(self.half_height * aspect, self.half_height)
     }
 
+    /// The ray to what is seen at `at` in the picture, x from -1 (left) to 1 and y from -1 (bottom)
+    /// to 1. Its direction has a depth of one meter.
+    pub fn ray(self, at: Vec2, aspect: f32) -> Ray {
+        let seen = (at * self.half_size(aspect)).extend(-1.);
+        Ray {
+            origin: self.eye,
+            // The view only turns and moves, so its transpose turns back.
+            direction: glam::Mat3::from_mat4(self.view).transpose() * seen,
+        }
+    }
+
+    /// Where in the picture `place` is seen, x and y from -1 to 1 within it. There is none for a
+    /// place behind the eye.
+    pub fn seen_at(self, place: Vec3, aspect: f32) -> Option<Vec2> {
+        let seen = self.view.transform_point3(place);
+        (seen.z < 0.).then(|| seen.truncate() / -seen.z / self.half_size(aspect))
+    }
+
     /// Turns places as seen into places in the picture. The depth is [`Self::NEAR`] over the
     /// distance: 1 at the nearest, 0 at infinity.
     pub fn projection(self, aspect: f32) -> Mat4 {
@@ -667,6 +970,8 @@ pub struct PaintSpace {
     pub opacity: f32,
     pub space: Arc<Space>,
     pub camera: Camera,
+    /// The sheets that were given content.
+    pub sheets: Vec<Rc<LaidSheet>>,
 }
 
 #[cfg(test)]
@@ -708,6 +1013,68 @@ mod tests {
         let nearer = picture.project_point3(Vec3::new(0.5, 1.5, 1.5));
         assert!(nearer.z > target.z && target.z > 0.);
         assert!(Camera::new(Vec3::ZERO, Vec3::Y, 0.8).is_none());
+    }
+
+    #[test]
+    fn a_ray_meets_the_nearest_visible_side_and_tells_the_texture_coordinates() {
+        let object = |z: f32, sides| Object {
+            mesh: Mesh::rectangle(2., 1.).unwrap(),
+            material: Material {
+                sides,
+                ..Material::matte(LinearRgb::WHITE)
+            },
+            placement: Affine3A::from_translation(Vec3::new(0., 0., z)),
+        };
+        let surroundings = Surroundings {
+            above: LinearRgb::WHITE,
+            around: LinearRgb::WHITE,
+            below: LinearRgb::WHITE,
+        };
+        let space = Space::new(
+            vec![
+                object(0., Sides::Front),
+                object(1., Sides::Front),
+                object(-1., Sides::Both),
+            ],
+            Lighting::new(None, surroundings, vec![]).unwrap(),
+        );
+        let camera = Camera::new(Vec3::new(0., 0., 5.), Vec3::ZERO, 1.).unwrap();
+        let ray = |place: Vec3| camera.ray(camera.seen_at(place, 1.6).unwrap(), 1.6);
+        let hit = space.hit(ray(Vec3::new(0.5, 0.25, 1.))).unwrap();
+        assert_eq!(hit.object, 1);
+        assert!((hit.distance - 4.).abs() < 1e-4);
+        assert!((hit.uv - Vec2::new(0.75, 0.25)).length() < 1e-4);
+        assert!(space.hit(ray(Vec3::new(1.5, 0., 1.))).is_none());
+        // From behind, only the object with two sides is there.
+        let back = Ray {
+            origin: Vec3::new(0., 0., -5.),
+            direction: Vec3::Z,
+        };
+        assert_eq!(space.hit(back).unwrap().object, 2);
+    }
+
+    #[test]
+    fn a_face_follows_the_picture_beyond_its_edges() {
+        let turned = Affine3A::from_rotation_y(0.7) * Affine3A::from_translation(Vec3::Y);
+        let face = Face::of(&Object {
+            mesh: Mesh::rectangle(2., 1.).unwrap(),
+            material: Material::matte(LinearRgb::WHITE),
+            placement: turned,
+        })
+        .unwrap();
+        let eye = Vec3::new(0.3, 1.2, 4.);
+        for uv in [
+            Vec2::ZERO,
+            Vec2::ONE,
+            Vec2::new(0.3, 0.8),
+            Vec2::new(1.4, -0.5),
+        ] {
+            let ray = Ray {
+                origin: eye,
+                direction: face.place(uv) - eye,
+            };
+            assert!((face.meet(ray) - uv).length() < 1e-4);
+        }
     }
 
     #[test]

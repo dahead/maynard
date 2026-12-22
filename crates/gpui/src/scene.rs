@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AtlasTextureId, AtlasTile, Background, Bounds, Corners, Edges, Hsla, Path, PathCurve, PathTile,
-    Pixels, Point, ScaledPixels, TimedTransformation, TransformationMatrix, path::PathTiles,
-    space::PaintSpace,
+    Pixels, Point, ScaledPixels, TimedTransformation, TransformationMatrix,
+    path::PathTiles,
+    space::{LaidSheet, PaintSpace},
 };
 use smallvec::SmallVec;
 use std::{
@@ -145,6 +146,10 @@ impl Scene {
                     .min_frame_interval()
                     .unwrap_or_default()
             })
+            .chain(
+                self.sheets()
+                    .filter_map(|sheet| sheet.animation_frame_interval()),
+            )
             .min()
     }
 
@@ -159,6 +164,31 @@ impl Scene {
             sprite.transformation = pose.into_matrix(animation.center, animation.scale_factor);
             sprite.color = animation.base_color.opacity(pose.alpha_factor());
         }
+        for sheet in self.sheets() {
+            sheet.advance_animations(elapsed);
+        }
+    }
+
+    /// maynard: the sheets in this scene's spaces.
+    pub(crate) fn sheets(&self) -> impl Iterator<Item = &Rc<LaidSheet>> {
+        self.spaces.iter().flat_map(|space| &space.sheets)
+    }
+
+    /// maynard: whether this finished scene is painted just like `other`, so that a picture of one
+    /// is a picture of the other. Scenes with surfaces, native views or spaces never are.
+    pub fn is_painted_like(&self, other: &Self) -> bool {
+        let is_plain = |scene: &Self| {
+            scene.surfaces.is_empty() && scene.native_views.is_empty() && scene.spaces.is_empty()
+        };
+        is_plain(self)
+            && is_plain(other)
+            && self.quads == other.quads
+            && self.shadows == other.shadows
+            && self.underlines == other.underlines
+            && self.monochrome_sprites == other.monochrome_sprites
+            && self.subpixel_sprites == other.subpixel_sprites
+            && self.polychrome_sprites == other.polychrome_sprites
+            && self.paths == other.paths
     }
 
     pub fn len(&self) -> usize {
@@ -423,6 +453,9 @@ impl Scene {
 
     pub fn finish(&mut self) {
         debug_assert!(self.layer_stack.is_empty(), "unbalanced scene layers");
+        for sheet in self.sheets() {
+            sheet.finish();
+        }
         let keys = &mut Vec::new();
         sort_in_place(&mut self.shadows, keys, |shadow| (shadow.order, 0));
         sort_in_place(&mut self.quads, keys, |quad| (quad.order, 0));
@@ -1030,8 +1063,7 @@ impl PrimitiveBatch {
     }
 }
 
-#[derive(Default, Debug, Copy, Clone)]
-#[cfg_attr(test, derive(PartialEq))]
+#[derive(Default, Debug, Copy, Clone, PartialEq)]
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct Quad {
@@ -1051,8 +1083,7 @@ impl From<Quad> for Primitive {
     }
 }
 
-#[derive(Debug, Copy, Clone)]
-#[cfg_attr(test, derive(PartialEq))]
+#[derive(Debug, Copy, Clone, PartialEq)]
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct Underline {
@@ -1074,8 +1105,7 @@ impl From<Underline> for Primitive {
     }
 }
 
-#[derive(Debug, Copy, Clone)]
-#[cfg_attr(test, derive(PartialEq))]
+#[derive(Debug, Copy, Clone, PartialEq)]
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct Shadow {
@@ -1108,7 +1138,7 @@ pub enum BorderStyle {
     Dashed = 1,
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct MonochromeSprite {
@@ -1173,7 +1203,7 @@ impl From<MonochromeSprite> for Primitive {
     }
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct SubpixelSprite {
@@ -1192,7 +1222,7 @@ impl From<SubpixelSprite> for Primitive {
     }
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct PolychromeSprite {
@@ -1299,8 +1329,7 @@ impl From<PaintNativeView> for Primitive {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-#[cfg_attr(test, derive(PartialEq))]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct PathPaint {
@@ -1312,8 +1341,7 @@ pub struct PathPaint {
     pub pad: u32, // align to 8 bytes
 }
 
-#[derive(Clone, Debug)]
-#[cfg_attr(test, derive(PartialEq))]
+#[derive(Clone, Debug, PartialEq)]
 #[expect(missing_docs)]
 pub struct PaintedPath {
     order: DrawOrder,

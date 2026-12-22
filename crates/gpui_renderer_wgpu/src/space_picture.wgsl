@@ -20,6 +20,15 @@ fn fs_smaller_level(in: Corner) -> @location(0) vec4<f32> {
     return textureSample(source, source_sampler, in.uv);
 }
 
+// The picture of a sheet's elements, drawn like a window, as light: the target turns it back into
+// sRGB, so that smaller levels are averages of light.
+@fragment
+fn fs_sheet(in: Corner) -> @location(0) vec4<f32> {
+    let color = textureSampleLevel(source, source_sampler, in.uv, 0.0).rgb;
+    let high = pow((color + 0.055) / 1.055, vec3<f32>(2.4));
+    return vec4<f32>(select(high, color / 12.92, color <= vec3<f32>(0.04045)), 1.0);
+}
+
 struct Placement {
     // Origin and size in the window's pixels.
     bounds: vec4<f32>,

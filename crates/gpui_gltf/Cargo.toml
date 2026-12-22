@@ -17,7 +17,10 @@ thiserror.workspace = true
 
 [dev-dependencies]
 env_logger.workspace = true
+gpui_focus.workspace = true
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+gpui_scroll_area.workspace = true
+gpui_text_input = { path = "../gpui_text_input" }
 
 [lints]
 workspace = true
