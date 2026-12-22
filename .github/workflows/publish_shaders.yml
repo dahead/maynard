@@ -13,7 +13,7 @@ on:
       - 'crates/gpui_renderer_metal/src/metal_renderer.rs'
       - 'crates/gpui_renderer_metal/src/shaders.metal'
       - 'crates/gpui_renderer_metal/build.rs'
-      - 'crates/gpui_renderer_d3d11/src/shaders.hlsl'
+      - 'crates/gpui_renderer_d3d11/src/*.hlsl'
       - 'crates/gpui_renderer_d3d11/build.rs'
       - '.github/workflows/publish_shaders.yml'
   workflow_dispatch:
@@ -74,8 +74,8 @@ jobs:
           $staging = Join-Path $env:RUNNER_TEMP "d3d11-shaders-pkg"
           New-Item -ItemType Directory -Force -Path $staging | Out-Null
           $csoFiles = Get-ChildItem -Path $outDir -Filter "*.cso"
-          if ($csoFiles.Count -ne 16) {
-            throw "Expected 16 .cso shader files in $outDir, found $($csoFiles.Count)"
+          if ($csoFiles.Count -ne 27) {
+            throw "Expected 27 .cso shader files in $outDir, found $($csoFiles.Count)"
           }
           Copy-Item -Path $csoFiles.FullName -Destination $staging
           Copy-Item -Path $digestPath -Destination $staging

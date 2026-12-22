@@ -23,9 +23,12 @@ home network only), `gpui` (upstream GPUI) and `upstream` (Zed itself).
   are pure GPUI code with no platform code; colors and texts come from the host application
   (`FieldHost`, `MenuHost`, `ScrollbarColors`, `FocusRing`).
 - 3D spaces exist only in the fork: `gpui::space` describes meshes, materials, light and camera
-  without platform code, `Window::paint_space` paints one, and `space_renderer.rs` with `space.wgsl`
-  in `gpui_renderer_wgpu` draws it (shadows, ambient occlusion, physically based materials). The
-  Direct3D and Metal renderers skip spaces so far. Elements can lie on an object: a `Sheet` is the
+  without platform code, `Window::paint_space` paints one, and a `space_renderer.rs` each in
+  `gpui_renderer_wgpu` (with `space.wgsl`) and `gpui_renderer_d3d11` (with `space.hlsl`) draws it
+  (shadows, ambient occlusion, physically based materials). Both must show the same picture, so a
+  change to one shader belongs into the other too; what they share without a graphics interface
+  (shader values, picture sizes, whether a sheet is up to date) is in `space/drawing.rs`. The Metal
+  renderer skips spaces. Elements can lie on an object: a `Sheet` is the
   picture of its material and `SpaceView::sheet` gives it its content, which belongs to the window
   like all elements (focus, keys, text input, popups, tooltips). `LaidSheet` turns mouse positions
   into positions on the sheet by a ray into the space, so what stands in front covers it; each
