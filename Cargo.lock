@@ -2194,6 +2194,7 @@ dependencies = [
  "async-tungstenite",
  "backtrace",
  "bitflags",
+ "bytemuck",
  "criterion",
  "derive_more",
  "dioxus-cli-config",

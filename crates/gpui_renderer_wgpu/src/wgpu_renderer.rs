@@ -1,11 +1,11 @@
 use crate::shaders::{ShaderModules, Variant};
-use crate::space_renderer::{MainPass, SheetState, SpaceRenderer};
+use crate::space_renderer::{MainPass, SpaceRenderer};
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use gpui::{
     AtlasTextureId, Bounds, DevicePixels, GpuSpecs, PaintedPath, PrimitiveBatch, ScaledPixels,
-    Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
+    Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale, space::SheetState,
 };
 use gpui_util::collections::FxHashMap;
 use log::warn;

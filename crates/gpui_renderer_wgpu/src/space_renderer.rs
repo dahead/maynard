@@ -11,9 +11,9 @@ use bytemuck::{Pod, Zeroable};
 use gpui::{
     Bounds, DevicePixels, ScaledPixels, Size,
     space::{
-        Camera, LaidSheet, Lighting, Material, Mesh, MeshId, Object, PaintSpace, Picture, SheetId,
-        Sides, Space, Texels, Texture, TextureId, TextureMap, Vertex,
-        glam::{Affine2, Mat3, Mat4, Vec2, Vec3, Vec4},
+        Camera, DrawnSheet, FrameValues, LaidSheet, Mesh, MeshId, ObjectValues, PaintSpace,
+        Picture, PictureSize, SURFACE_ANISOTROPY, SURFACE_SAMPLES, SheetId, SheetState, Sides,
+        Space, Texels, Texture, TextureId, Vertex,
     },
 };
 use gpui_util::collections::FxHashMap;
@@ -28,141 +28,6 @@ use wgpu::util::DeviceExt as _;
 const PICTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const OPENNESS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const SAMPLES: u32 = 4;
-const SHADOW_MAP_SIZE: u32 = 4096;
-const ANISOTROPY: u16 = 8;
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct PanelUniform {
-    center: Vec4,
-    half_width: Vec4,
-    half_height: Vec4,
-    light: Vec4,
-}
-
-/// `Frame` of `space.wgsl`.
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct FrameUniform {
-    picture: Mat4,
-    view: Mat4,
-    sun_view: Mat4,
-    eye: Vec4,
-    lens: Vec4,
-    sun: Vec4,
-    sun_light: Vec4,
-    sun_size: Vec4,
-    above: Vec4,
-    around: Vec4,
-    below: Vec4,
-    limits: Vec4,
-    panels: [PanelUniform; Lighting::MAX_PANELS],
-}
-
-impl FrameUniform {
-    fn new(space: &Space, camera: Camera, size: PictureSize, shadow_map_size: u32) -> Self {
-        let lighting = space.lighting();
-        let aspect = size.width as f32 / size.height as f32;
-        let half = camera.half_size(aspect);
-        let sun = lighting.sun().zip(space.extent());
-        let (sun_view, sun_size) = sun.map_or((Mat4::IDENTITY, Vec3::ONE), |(sun, extent)| {
-            sun.view_of(extent)
-        });
-        let mut panels = [PanelUniform::zeroed(); Lighting::MAX_PANELS];
-        for (uniform, panel) in panels.iter_mut().zip(lighting.panels()) {
-            *uniform = PanelUniform {
-                center: panel.center.extend(0.),
-                half_width: panel.half_width.extend(0.),
-                half_height: panel.half_height.extend(0.),
-                light: panel.light.to_vec3().extend(0.),
-            };
-        }
-        let surroundings = lighting.surroundings();
-        Self {
-            picture: camera.projection(aspect) * camera.view(),
-            view: camera.view(),
-            sun_view,
-            eye: camera.eye().extend(camera.exposure()),
-            lens: Vec4::new(half.x, half.y, size.width as f32, size.height as f32),
-            sun: sun.map_or(Vec4::new(0., 1., 0., -1.), |(sun, _)| {
-                sun.towards().extend(sun.radius().tan())
-            }),
-            sun_light: sun.map_or(Vec4::ZERO, |(sun, _)| sun.light().to_vec3().extend(0.)),
-            sun_size: sun_size.extend(shadow_map_size as f32),
-            above: surroundings.above.to_vec3().extend(0.),
-            around: surroundings.around.to_vec3().extend(0.),
-            below: surroundings.below.to_vec3().extend(0.),
-            limits: Vec4::new(Camera::NEAR, lighting.panels().len() as f32, 0., 0.),
-            panels,
-        }
-    }
-}
-
-/// `Object` of `space.wgsl`.
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct ObjectUniform {
-    placement: Mat4,
-    facing: [Vec4; 3],
-    picture_axes: Vec4,
-    relief_axes: Vec4,
-    texture_offsets: Vec4,
-    color: Vec4,
-    surface: Vec4,
-    glow: Vec4,
-}
-
-impl From<&Object> for ObjectUniform {
-    fn from(object: &Object) -> Self {
-        let material = &object.material;
-        let placement_of =
-            |map: Option<&TextureMap>| map.map_or(Affine2::IDENTITY, |map| map.placement);
-        let axes = |placement: Affine2| {
-            let matrix = placement.matrix2;
-            Vec4::new(
-                matrix.x_axis.x,
-                matrix.x_axis.y,
-                matrix.y_axis.x,
-                matrix.y_axis.y,
-            )
-        };
-        let offset = |placement: Affine2| -> Vec2 { placement.translation };
-        let picture = placement_of(material.picture.as_ref().and_then(Picture::texture));
-        let relief = placement_of(material.relief.as_ref().map(|relief| &relief.map));
-        let facing = Mat3::from(object.placement.matrix3).inverse().transpose();
-        Self {
-            placement: Mat4::from(object.placement),
-            facing: [
-                facing.x_axis.extend(0.),
-                facing.y_axis.extend(0.),
-                facing.z_axis.extend(0.),
-            ],
-            picture_axes: axes(picture),
-            relief_axes: axes(relief),
-            texture_offsets: Vec4::new(
-                offset(picture).x,
-                offset(picture).y,
-                offset(relief).x,
-                offset(relief).y,
-            ),
-            color: material
-                .color
-                .to_vec3()
-                .extend(material.relief.as_ref().map_or(0., |relief| relief.depth)),
-            surface: Vec4::new(
-                material.roughness,
-                material.metalness,
-                material.coat.map_or(0., |coat| coat.strength),
-                material.coat.map_or(0., |coat| coat.roughness),
-            ),
-            glow: material.glow.to_vec3().extend(match material.picture {
-                Some(Picture::Sheet(_)) => 1.,
-                Some(Picture::Texture(_)) | None => 0.,
-            }),
-        }
-    }
-}
 
 /// `Placement` of `space_picture.wgsl`.
 #[repr(C)]
@@ -173,37 +38,6 @@ struct PlacementUniform {
     window_size: [f32; 2],
     opacity: f32,
     premultiplied: f32,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct PictureSize {
-    width: u32,
-    height: u32,
-}
-
-impl PictureSize {
-    /// The size of `bounds` in pixels; there is none for bounds without area.
-    fn of(bounds: Bounds<ScaledPixels>, max: u32) -> Option<Self> {
-        let side = |length: ScaledPixels| (length.0.round() as u32).min(max);
-        let (width, height) = (side(bounds.size.width), side(bounds.size.height));
-        (width > 0 && height > 0).then_some(Self { width, height })
-    }
-}
-
-impl PictureSize {
-    /// The size of a sheet's picture; there is none for one too large for the GPU.
-    fn of_sheet(sheet: &LaidSheet, max: u32) -> Option<Self> {
-        let resolution = sheet.resolution();
-        let (width, height) = (resolution.width.0 as u32, resolution.height.0 as u32);
-        (width.max(height) <= max).then_some(Self { width, height })
-    }
-
-    fn half(self) -> Self {
-        Self {
-            width: self.width.div_ceil(2),
-            height: self.height.div_ceil(2),
-        }
-    }
 }
 
 struct GpuMesh {
@@ -225,19 +59,7 @@ struct SheetPicture {
     size: PictureSize,
     levels: Vec<wgpu::TextureView>,
     whole: wgpu::TextureView,
-    /// The sheet as it was drawn, and which state of its scene that was.
-    drawn: Option<(Rc<LaidSheet>, u64)>,
-    /// Differs whenever the picture was drawn anew.
-    version: u64,
-}
-
-/// Whether the picture of a sheet shows what is painted on it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SheetState {
-    UpToDate,
-    Outdated,
-    /// It has more pixels than the GPU's textures can have, and stays black.
-    TooLarge,
+    drawn: DrawnSheet,
 }
 
 /// What stays the same while only the camera moves.
@@ -347,7 +169,7 @@ impl SpaceRenderer {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: ANISOTROPY,
+            anisotropy_clamp: SURFACE_ANISOTROPY,
             ..Default::default()
         });
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -428,21 +250,7 @@ impl SpaceRenderer {
         let Some(picture) = self.sheets.get_mut(&id) else {
             return SheetState::Outdated;
         };
-        let Some((drawn, revision)) = &mut picture.drawn else {
-            return SheetState::Outdated;
-        };
-        if tiles_changed || drawn.revision() != Some(*revision) {
-            // The scene as it was drawn is gone, or shows other tiles now.
-            return SheetState::Outdated;
-        }
-        if !Rc::ptr_eq(drawn, sheet) {
-            let is_alike = sheet.scene().is_painted_like(&drawn.scene());
-            let Some(new_revision) = sheet.revision().filter(|_| is_alike) else {
-                return SheetState::Outdated;
-            };
-            (*drawn, *revision) = (Rc::clone(sheet), new_revision);
-        }
-        SheetState::UpToDate
+        picture.drawn.state(sheet, tiles_changed)
     }
 
     /// Copies the elements of `sheet`, drawn into `target` like into a window, into its picture.
@@ -470,10 +278,7 @@ impl SpaceRenderer {
             );
         }
         self.queue.submit(std::iter::once(encoder.finish()));
-        picture.drawn = sheet
-            .revision()
-            .map(|revision| (Rc::clone(sheet), revision));
-        picture.version += 1;
+        picture.drawn.set_drawn(sheet);
     }
 
     /// The sheets of a space that have a picture, with its size and version.
@@ -484,7 +289,7 @@ impl SpaceRenderer {
         painted.sheets.iter().filter_map(|sheet| {
             let id = sheet.sheet().id();
             let picture = self.sheets.get(&id)?;
-            Some((id, picture.size, picture.version))
+            Some((id, picture.size, picture.drawn.version()))
         })
     }
 
@@ -509,10 +314,8 @@ impl SpaceRenderer {
         }
         self.views = views;
         self.free_unused();
-        self.sheets.retain(|id, _| {
-            let mut sheets = spaces.iter().flat_map(|painted| &painted.sheets);
-            sheets.any(|sheet| sheet.sheet().id() == *id)
-        });
+        self.sheets
+            .retain(|id, _| spaces.iter().any(|painted| painted.has_sheet(*id)));
     }
 
     /// Lays the picture of the frame's space at `index` into the window's main pass.
@@ -550,14 +353,10 @@ impl SpaceRenderer {
                 view
             }
             None => {
-                let shadow_map_size = SHADOW_MAP_SIZE.min(self.max_texture_size);
                 let shadow_map = target(
                     &self.device,
                     "space_shadow_map",
-                    PictureSize {
-                        width: shadow_map_size,
-                        height: shadow_map_size,
-                    },
+                    PictureSize::of_shadow_map(self.max_texture_size),
                     DEPTH_FORMAT,
                     1,
                     wgpu::TextureUsages::TEXTURE_BINDING,
@@ -568,7 +367,7 @@ impl SpaceRenderer {
                     stage: self.stage(&painted.space, sheets, shadow_map, encoder),
                     in_window: self.in_window_group(&canvas, &placement),
                     canvas,
-                    frame: self.uniform_buffer::<FrameUniform>("space_frame"),
+                    frame: self.uniform_buffer::<FrameValues>("space_frame"),
                     placement,
                     drawn_camera: None,
                     drawn_sheets: Vec::new(),
@@ -576,8 +375,8 @@ impl SpaceRenderer {
             }
         };
         if view.drawn_camera != Some(painted.camera) || view.drawn_sheets != versions {
-            let shadow_map_size = SHADOW_MAP_SIZE.min(self.max_texture_size);
-            let frame = FrameUniform::new(&painted.space, painted.camera, size, shadow_map_size);
+            let shadow_map_size = PictureSize::of_shadow_map(self.max_texture_size).width();
+            let frame = FrameValues::new(&painted.space, painted.camera, size, shadow_map_size);
             self.queue
                 .write_buffer(&view.frame, 0, bytemuck::bytes_of(&frame));
             self.draw_picture(&mut view, encoder);
@@ -594,15 +393,15 @@ impl SpaceRenderer {
         shadow_map: wgpu::TextureView,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Stage {
-        let stride = (size_of::<ObjectUniform>() as u32)
+        let stride = (size_of::<ObjectValues>() as u32)
             .next_multiple_of(self.device.limits().min_uniform_buffer_offset_alignment);
         let mut contents = vec![0; stride as usize * space.objects().len().max(1)];
         for (slot, object) in contents
             .chunks_exact_mut(stride as usize)
             .zip(space.objects())
         {
-            slot[..size_of::<ObjectUniform>()]
-                .copy_from_slice(bytemuck::bytes_of(&ObjectUniform::from(object)));
+            slot[..size_of::<ObjectValues>()]
+                .copy_from_slice(bytemuck::bytes_of(&ObjectValues::from(object)));
         }
         let uniforms = self
             .device
@@ -618,7 +417,7 @@ impl SpaceRenderer {
             .map(|(index, object)| {
                 let material = &object.material;
                 let relief = material.relief.as_ref().map(|relief| &relief.map.texture);
-                for texture in still_textures(material) {
+                for texture in material.still_textures() {
                     self.upload_texture(texture, encoder);
                 }
                 self.upload_mesh(&object.mesh);
@@ -653,7 +452,7 @@ impl SpaceRenderer {
                                 wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                                     buffer: &uniforms,
                                     offset: 0,
-                                    size: NonZeroU64::new(size_of::<ObjectUniform>() as u64),
+                                    size: NonZeroU64::new(size_of::<ObjectValues>() as u64),
                                 }),
                             ),
                             (1, view_of(&picture)),
@@ -931,20 +730,24 @@ impl SpaceRenderer {
         self.meshes
             .retain(|id, _| objects().any(|object| object.mesh.id() == *id));
         self.textures.retain(|id, _| {
-            objects()
-                .any(|object| still_textures(&object.material).any(|texture| texture.id() == *id))
+            objects().any(|object| {
+                object
+                    .material
+                    .still_textures()
+                    .any(|texture| texture.id() == *id)
+            })
         });
     }
 }
 
 impl SheetPicture {
     fn new(device: &wgpu::Device, size: PictureSize) -> Self {
-        let level_count = size.width.max(size.height).ilog2() + 1;
+        let level_count = size.width().max(size.height()).ilog2() + 1;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("space_sheet"),
             size: wgpu::Extent3d {
-                width: size.width,
-                height: size.height,
+                width: size.width(),
+                height: size.height(),
                 depth_or_array_layers: 1,
             },
             mip_level_count: level_count,
@@ -966,8 +769,7 @@ impl SheetPicture {
             size,
             levels: (0..level_count).map(level).collect(),
             whole: texture.create_view(&Default::default()),
-            drawn: None,
-            version: 0,
+            drawn: DrawnSheet::default(),
         }
     }
 }
@@ -982,13 +784,20 @@ impl Canvas {
             depth: target(device, "space_depth", half, DEPTH_FORMAT, 1, read),
             raw_openness: target(device, "space_raw_openness", half, OPENNESS_FORMAT, 1, read),
             openness: target(device, "space_openness", half, OPENNESS_FORMAT, 1, read),
-            samples: target(device, "space_samples", size, PICTURE_FORMAT, SAMPLES, none),
+            samples: target(
+                device,
+                "space_samples",
+                size,
+                PICTURE_FORMAT,
+                SURFACE_SAMPLES,
+                none,
+            ),
             sample_depth: target(
                 device,
                 "space_sample_depth",
                 size,
                 DEPTH_FORMAT,
-                SAMPLES,
+                SURFACE_SAMPLES,
                 none,
             ),
             picture: target(device, "space_picture", size, PICTURE_FORMAT, 1, read),
@@ -1030,7 +839,7 @@ impl Layouts {
         let depth = wgpu::TextureSampleType::Depth;
         let depth_numbers = wgpu::TextureSampleType::Float { filterable: false };
         let filtering = wgpu::SamplerBindingType::Filtering;
-        let frame = uniform(0, size_of::<FrameUniform>(), false);
+        let frame = uniform(0, size_of::<FrameValues>(), false);
         let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some(label),
@@ -1059,7 +868,7 @@ impl Layouts {
             object: layout(
                 "space_object_layout",
                 &[
-                    uniform(0, size_of::<ObjectUniform>(), true),
+                    uniform(0, size_of::<ObjectValues>(), true),
                     texture(1, color),
                     texture(2, color),
                 ],
@@ -1232,7 +1041,7 @@ impl Pipelines {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 cull,
                 depth: Some((DEPTH_FORMAT, wgpu::CompareFunction::Greater, true)),
-                samples: SAMPLES,
+                samples: SURFACE_SAMPLES,
             }
             .build(device)
         };
@@ -1247,7 +1056,7 @@ impl Pipelines {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 cull,
                 depth: Some((DEPTH_FORMAT, wgpu::CompareFunction::Equal, false)),
-                samples: SAMPLES,
+                samples: SURFACE_SAMPLES,
             }
             .build(device)
         };
@@ -1340,8 +1149,8 @@ fn target(
         .create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
-                width: size.width,
-                height: size.height,
+                width: size.width(),
+                height: size.height(),
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -1353,13 +1162,6 @@ fn target(
             texture_binding_view_dimension: None,
         })
         .create_view(&Default::default())
-}
-
-/// The textures of a material that stay the same.
-fn still_textures(material: &Material) -> impl Iterator<Item = &Texture> {
-    let picture = material.picture.as_ref().and_then(Picture::texture);
-    let relief = material.relief.as_ref().map(|relief| &relief.map);
-    picture.into_iter().chain(relief).map(|map| &map.texture)
 }
 
 /// Fills `target` with `source` through one of the pipelines that take only a picture.

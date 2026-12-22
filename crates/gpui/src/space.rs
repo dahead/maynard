@@ -12,6 +12,7 @@
 //! [`SpaceView::sheet`] gives it its content. The elements belong to the window like all others,
 //! with focus, key bindings and text input; only mouse positions are turned into places on the sheet.
 
+mod drawing;
 mod laid_sheet;
 mod space_view;
 
@@ -26,6 +27,10 @@ use thiserror::Error;
 use crate::{Bounds, ContentMask, DrawOrder, Pixels, ScaledPixels, Size};
 use std::rc::Rc;
 
+pub use drawing::{
+    DrawnSheet, FrameValues, ObjectValues, PictureSize, SURFACE_ANISOTROPY, SURFACE_SAMPLES,
+    SheetState,
+};
 pub use glam;
 pub use laid_sheet::LaidSheet;
 pub(crate) use laid_sheet::{SheetInput, Sight};
