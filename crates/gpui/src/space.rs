@@ -360,7 +360,8 @@ pub struct EmptySheet(Size<Pixels>);
 
 /// Elements laid on an object, such as a monitor's screen or a written note. As the picture of a
 /// material it fills the texture coordinates from 0 to 1, starting at its upper left corner.
-/// [`SpaceView::sheet`] gives it its content; without one it is black.
+/// [`SpaceView::sheet`] gives it its content; without one it is black. On glass and haze,
+/// things behind are seen where nothing is drawn on it.
 ///
 /// It is meant for flat surfaces, and for one object of a space.
 #[derive(Clone, Copy, Debug)]

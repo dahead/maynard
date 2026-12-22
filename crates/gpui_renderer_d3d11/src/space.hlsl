@@ -368,8 +368,13 @@ float4 space_surface_fragment(Corner corner, bool front : SV_IsFrontFace) : SV_T
     float2 picture_size;
     picture_map.GetDimensions(picture_size.x, picture_size.y);
     float2 picture_edge = 0.5 / picture_size;
+    bool is_sheet = object_glow.w > 0.5;
     float4 picture_texel = picture_map.Sample(surface_sampler,
-        object_glow.w > 0.5 ? clamp(picture_uv, picture_edge, 1.0 - picture_edge) : picture_uv);
+        is_sheet ? clamp(picture_uv, picture_edge, 1.0 - picture_edge) : picture_uv);
+    if (is_sheet && (is_glass || is_haze)) {
+        // What is drawn on a sheet was multiplied with its alpha on the screen, not as light.
+        picture_texel.rgb /= pow(max(picture_texel.a, 1e-3), 2.2);
+    }
     float3 picture = picture_texel.rgb;
     float2 relief_uv = on_texture(corner.uv, object_relief_axes, object_texture_offsets.zw);
     float3 relief = relief_map.Sample(surface_sampler, relief_uv).xyz * 2.0 - 1.0;

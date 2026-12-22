@@ -372,8 +372,13 @@ fn fs_surface(in: Corner, @builtin(front_facing) front: bool) -> @location(0) ve
     let picture_uv = on_texture(in.uv, object.picture_axes, object.texture_offsets.xy);
     // Half a pixel within, so that nothing of the opposite edge is mixed in.
     let picture_edge = 0.5 / vec2<f32>(textureDimensions(picture_map));
-    let picture = textureSample(picture_map, surface_sampler,
-        select(picture_uv, clamp(picture_uv, picture_edge, 1.0 - picture_edge), object.glow.w > 0.5));
+    let is_sheet = object.glow.w > 0.5;
+    var picture = textureSample(picture_map, surface_sampler,
+        select(picture_uv, clamp(picture_uv, picture_edge, 1.0 - picture_edge), is_sheet));
+    if is_sheet && (is_glass || is_haze) {
+        // What is drawn on a sheet was multiplied with its alpha on the screen, not as light.
+        picture = vec4<f32>(picture.rgb / pow(max(picture.a, 1e-3), 2.2), picture.a);
+    }
     let relief_uv = on_texture(in.uv, object.relief_axes, object.texture_offsets.zw);
     let relief = textureSample(relief_map, surface_sampler, relief_uv).xyz * 2.0 - 1.0;
     let place_x = dpdx(in.place);

@@ -214,7 +214,7 @@ impl SpaceRenderer {
         let max_texture_size = device.limits().max_texture_dimension_2d;
         Self {
             plain_picture: plain("space_plain_picture", [255; 4]),
-            black_picture: plain("space_black_picture", [0, 0, 0, 255]),
+            black_picture: plain("space_black_picture", [0; 4]),
             plain_relief: plain("space_plain_relief", [128, 128, 255, 255]),
             device,
             queue,

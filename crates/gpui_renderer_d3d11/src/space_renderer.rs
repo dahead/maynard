@@ -260,7 +260,7 @@ impl SpaceRenderer {
                 D3D11_COMPARISON_NEVER,
             )?,
             plain_picture: plain([255; 4])?,
-            black_picture: plain([0, 0, 0, 255])?,
+            black_picture: plain([0; 4])?,
             plain_relief: plain([128, 128, 255, 255])?,
             device: device.clone(),
             context: context.clone(),
