@@ -4,6 +4,7 @@ use crate::DebugFrameOverlayMode;
 use crate::Inspector;
 #[cfg(feature = "profiler")]
 use crate::profiler;
+use crate::space::{Camera, PaintSpace, Space};
 use crate::subscription::SingleSubscriberSet;
 use crate::taffy::{LeafMeasurement, TaffyLayoutEngine};
 use crate::{
@@ -5950,6 +5951,26 @@ impl Window {
             bounds,
             content_mask,
             image_buffer,
+        });
+    }
+
+    /// maynard: paint a three-dimensional space as `camera` sees it into `bounds`, in order with
+    /// the other primitives. Where the space has no object, what lies below stays visible.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_space(&mut self, bounds: Bounds<Pixels>, space: Arc<Space>, camera: Camera) {
+        self.invalidator.debug_assert_paint();
+
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        let opacity = self.element_opacity();
+        self.next_frame.scene.insert_primitive(PaintSpace {
+            order: 0,
+            bounds,
+            content_mask,
+            opacity,
+            space,
+            camera,
         });
     }
 

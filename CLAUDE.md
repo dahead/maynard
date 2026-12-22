@@ -18,9 +18,16 @@ home network only), `gpui` (upstream GPUI) and `upstream` (Zed itself).
   and the `RevealTarget` that travels from the focused element out through every scroll area around
   it) and `gpui_focus` (focusable `Control` with a focus ring after keyboard input, the
   `FocusTrap` that keeps Tab inside a dialog, moving what a navigation key reached into view,
-  `PreviousFocus` to give the focus back on close; applications call `gpui_focus::init` once). All
+  `PreviousFocus` to give the focus back on close; applications call `gpui_focus::init` once) and
+  `gpui_gltf` (reads `.glb` models into the objects of a 3D space). All
   are pure GPUI code with no platform code; colors and texts come from the host application
   (`FieldHost`, `MenuHost`, `ScrollbarColors`, `FocusRing`).
+- 3D spaces exist only in the fork: `gpui::space` describes meshes, materials, light and camera
+  without platform code, `Window::paint_space` paints one, and `space_renderer.rs` with `space.wgsl`
+  in `gpui_renderer_wgpu` draws it (shadows, ambient occlusion, physically based materials). The
+  Direct3D and Metal renderers skip spaces so far. The 3D code knows nothing about what an
+  application shows with it. To judge look and speed:
+  `cargo run --release -p gpui_gltf --example office`.
 - Fork commits are one sentence that names the crate and describes the observable behavior, e.g.
   "gpui_text_input's field keeps a left press to itself, so …".
 

@@ -1,4 +1,5 @@
 use crate::shaders::{ShaderModules, Variant};
+use crate::space_renderer::{MainPass, SpaceRenderer};
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -135,6 +136,8 @@ struct WgpuPipelines {
     #[allow(dead_code)]
     surfaces: wgpu::RenderPipeline,
     premultiplied_alpha: bool,
+    // maynard: what the pipeline that lays a space's picture into this pass has to match.
+    main_pass: MainPass,
 }
 
 /// One frame allocation of instance data, ready to bind.
@@ -226,6 +229,8 @@ struct WgpuRendererCore {
     transient_attachments: bool,
     adapter_info: wgpu::AdapterInfo,
     depth_texture: Option<DepthTexture>,
+    /// maynard: made when a frame first has a space, so windows without one pay nothing.
+    space_renderer: Option<SpaceRenderer>,
     /// Read by the headless renderer to create its render target.
     #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
     target_format: wgpu::TextureFormat,
@@ -1043,6 +1048,13 @@ impl WgpuRendererCore {
             poly_sprites,
             surfaces,
             premultiplied_alpha,
+            main_pass: MainPass {
+                color_format: surface_format,
+                blend: blend_mode,
+                premultiplied_alpha,
+                depth_format: DEPTH_FORMAT,
+                depth_compare: wgpu::CompareFunction::Greater,
+            },
         }
     }
 }
@@ -1351,6 +1363,7 @@ impl WgpuRendererCore {
             transient_attachments: context.supports_transient_attachments(),
             adapter_info: context.adapter.get_info(),
             depth_texture: None,
+            space_renderer: None,
             #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
             target_format,
             max_texture_size,
@@ -1374,6 +1387,7 @@ impl WgpuRendererCore {
             self.dual_source_blending,
             self.uses_texture_instance_data,
         );
+        self.space_renderer = None;
     }
 
     fn resources_mut(&mut self) -> &mut WgpuResources {
@@ -1461,11 +1475,6 @@ impl WgpuRendererCore {
         );
         self.prepare_texture_bind_groups(scene);
         self.ensure_depth_texture(size);
-        let depth_view = &self
-            .depth_texture
-            .as_ref()
-            .context("depth texture missing")?
-            .view;
         // Quads are written first, so their instance indices are their
         // indices in `scene.quads` on both transports, which the quad depths
         // rely on.
@@ -1477,6 +1486,12 @@ impl WgpuRendererCore {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("main_encoder"),
                 });
+        self.draw_spaces(scene, size, &mut encoder);
+        let depth_view = &self
+            .depth_texture
+            .as_ref()
+            .context("depth texture missing")?
+            .view;
 
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1609,6 +1624,14 @@ impl WgpuRendererCore {
                     PrimitiveBatch::Surfaces(_surfaces) => {}
                     // Native views are only composited by the Metal renderer.
                     PrimitiveBatch::NativeViews(_) => {}
+                    PrimitiveBatch::Spaces(range) => {
+                        if let Some(space_renderer) = &self.space_renderer {
+                            for index in range {
+                                space_renderer.lay_into_window(index, &mut pass);
+                            }
+                            pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
+                        }
+                    }
                 }
             }
             if let Some(queries) = queries {
@@ -1620,6 +1643,28 @@ impl WgpuRendererCore {
             .queue
             .submit(std::iter::once(encoder.finish()));
         Ok(())
+    }
+
+    /// maynard: draws the pictures of the frame's spaces, which the main pass lays into the window.
+    fn draw_spaces(
+        &mut self,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        if scene.spaces.is_empty() && self.space_renderer.is_none() {
+            return;
+        }
+        let resources = &self.resources;
+        self.space_renderer
+            .get_or_insert_with(|| {
+                SpaceRenderer::new(
+                    Arc::clone(&resources.device),
+                    Arc::clone(&resources.queue),
+                    resources.pipelines.main_pass,
+                )
+            })
+            .draw_pictures(&scene.spaces, size, encoder);
     }
 
     fn ensure_depth_texture(&mut self, size: Size<DevicePixels>) {
@@ -3050,6 +3095,18 @@ mod tests {
         validate_wgsl(
             SUBPIXEL_WEBGL_SHADERS,
             naga::valid::Capabilities::DUAL_SOURCE_BLENDING,
+        );
+    }
+
+    #[test]
+    fn space_shaders_are_valid() {
+        validate_wgsl(
+            include_str!("space.wgsl"),
+            naga::valid::Capabilities::empty(),
+        );
+        validate_wgsl(
+            include_str!("space_picture.wgsl"),
+            naga::valid::Capabilities::empty(),
         );
     }
 
