@@ -36,7 +36,12 @@ impl Style {
             .to_pixels(rem_size)
             .clamp_radii_for_quad_size(bounds.size);
 
-        window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
+        // maynard: a shadow does not show through what throws it.
+        if self.background.as_ref().is_some_and(Fill::is_see_through) {
+            window.paint_drop_shadows_around(bounds, corner_radii, &self.box_shadow);
+        } else {
+            window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
+        }
 
         if let Some(Fill::Bands(bands)) = &self.background {
             window.paint_bands(bounds, corner_radii, bands);

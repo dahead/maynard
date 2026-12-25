@@ -5322,6 +5322,40 @@ impl Window {
         }
     }
 
+    /// maynard: like [`Self::paint_drop_shadows`], but only outside of `bounds`, for elements that
+    /// what lies below shines through. Round corners keep the shadow up to their arc.
+    pub fn paint_drop_shadows_around(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        shadows: &[BoxShadow],
+    ) {
+        if shadows.iter().all(|shadow| shadow.inset) {
+            return;
+        }
+        // The largest square inside the round corners reaches this share of the radius less far.
+        let reach = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
+        let hole = bounds.dilate(-(corner_radii.max() * reach));
+        let window = Bounds {
+            origin: Point::default(),
+            size: self.viewport_size,
+        };
+        let strips = [
+            Bounds::from_corners(window.origin, point(window.right(), hole.top())),
+            Bounds::from_corners(point(window.left(), hole.bottom()), window.bottom_right()),
+            Bounds::from_corners(point(window.left(), hole.top()), hole.bottom_left()),
+            Bounds::from_corners(hole.top_right(), point(window.right(), hole.bottom())),
+        ];
+        for bounds_of_strip in strips {
+            let mask = ContentMask {
+                bounds: bounds_of_strip,
+            };
+            self.with_content_mask(Some(mask), |window| {
+                window.paint_drop_shadows(bounds, corner_radii, shadows);
+            });
+        }
+    }
+
     /// Paint the inset shadows from `shadows` into the scene at the current z-index. Should
     /// be called after the element's background so the shadow layers on top of the fill.
     /// Drop shadows are skipped; paint those with [`Self::paint_drop_shadows`] before the background.

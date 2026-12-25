@@ -821,6 +821,16 @@ impl Fill {
             Fill::Bands(bands) => bands.is_transparent(),
         }
     }
+
+    /// maynard: whether what lies below shines through a plain color.
+    pub(crate) fn is_see_through(&self) -> bool {
+        match self {
+            Fill::Color(color) => color
+                .as_solid()
+                .is_some_and(|color| !color.is_transparent() && !color.is_opaque()),
+            Fill::Bands(_) => false,
+        }
+    }
 }
 
 impl Default for Fill {
