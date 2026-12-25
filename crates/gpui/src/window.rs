@@ -9,27 +9,28 @@ use crate::subscription::SingleSubscriberSet;
 use crate::taffy::{LeafMeasurement, TaffyLayoutEngine};
 use crate::{
     Action, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Asset,
-    AsyncWindowContext, AtlasKey, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds,
-    BoxShadow, Capslock, ContentMask, Context, Corners, CursorHideMode, CursorStyle, Decorations,
-    DevicePixels, DisplayId, Edges, Entity, EntityId, EventEmitter, FileDropEvent, FocusHandle,
-    FocusId, FontId, Global, GlobalElementId, GlyphId, GpuSpecs, HitboxId, Hsla, InputHandler,
-    InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke, LayoutId,
-    Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
-    MouseUpEvent, NativeViewId, PaintedPath, Path, Pixels, PlatformAtlas, PlatformDisplay,
-    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority,
-    PromptButton, PromptLevel, Quad, Rems, Render, RenderGlyphParams, RenderImage, RenderSvgParams,
-    ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels,
-    Scene, Shadow, SharedString, Size, SpriteAnimationId, StrikethroughStyle, Style,
-    SubpixelSprite, Subscription, SystemWindowTab, SystemWindowTabController, Task,
-    TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextStyle,
-    TextStyleRefinement, ThermalState, TransformationMatrix, Underline, UnderlineStyle,
-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations,
-    WindowInsets, WindowOptions, WindowParams, WindowTextSystem, WindowVisibility,
+    AsyncWindowContext, AtlasKey, AtlasTile, AvailableSpace, Background, Bands, BorderStyle,
+    Bounds, BoxShadow, Capslock, ContentMask, Context, Corners, CursorHideMode, CursorStyle,
+    Decorations, DevicePixels, DisplayId, Edges, Entity, EntityId, EventEmitter, FileDropEvent,
+    FocusHandle, FocusId, FontId, Global, GlobalElementId, GlyphId, GpuSpecs, HitboxId, Hsla,
+    InputHandler, InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent,
+    Keystroke, LayoutId, LinearColorStop, Modifiers, ModifiersChangedEvent, MonochromeSprite,
+    MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, NativeViewId, PaintedPath, Path, Pixels,
+    PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
+    PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Rems, Render, RenderGlyphParams,
+    RenderImage, RenderSvgParams, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X,
+    SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimationId,
+    StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
+    SystemWindowTabController, Task, TextInputConfiguration, TextInputStateChange,
+    TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix,
+    Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    WindowControls, WindowDecorations, WindowInsets, WindowOptions, WindowParams, WindowTextSystem,
+    WindowVisibility,
     app::Effect,
     arena::Arena,
     element::PathHash,
     key_dispatch::{DispatchNodeId, DispatchTree, Replay},
-    point,
+    linear_gradient, point,
     prelude::*,
     px, rems,
     scene::SpriteAnimation,
@@ -6066,6 +6067,36 @@ impl Window {
             content_mask,
             image_buffer,
         });
+    }
+
+    /// maynard: fill `bounds` with `bands` from top to bottom.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_bands(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        bands: &Bands,
+    ) {
+        // Every run is painted over the whole bounds and cut to its part, so the rounded corners
+        // are those of the bounds.
+        for [from, to] in bands.runs() {
+            let height_at = |stop: LinearColorStop| bounds.size.height * stop.percentage;
+            let part = Bounds::from_corners(
+                point(bounds.left(), bounds.top() + height_at(from)),
+                point(bounds.right(), bounds.top() + height_at(to)),
+            );
+            self.with_content_mask(Some(ContentMask { bounds: part }), |window| {
+                window.paint_quad(quad(
+                    bounds,
+                    corner_radii,
+                    linear_gradient(180., from, to),
+                    Edges::default(),
+                    Hsla::default(),
+                    BorderStyle::default(),
+                ));
+            });
+        }
     }
 
     /// maynard: paint a three-dimensional space as `camera` sees it into `bounds`, in order with

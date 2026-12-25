@@ -38,6 +38,10 @@ impl Style {
 
         window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
 
+        if let Some(Fill::Bands(bands)) = &self.background {
+            window.paint_bands(bounds, corner_radii, bands);
+        }
+
         let background_color = self.background.as_ref().and_then(Fill::color);
         if background_color.is_some_and(|color| !color.is_transparent()) {
             let mut border_color = match background_color {
@@ -46,7 +50,9 @@ impl Style {
                     | BackgroundTag::PatternSlash
                     | BackgroundTag::Checkerboard => color.solid,
 
-                    BackgroundTag::LinearGradient => color
+                    BackgroundTag::LinearGradient
+                    | BackgroundTag::LayeredLightByDay
+                    | BackgroundTag::LayeredLightByNight => color
                         .colors
                         .first()
                         .map(|stop| stop.color)
